@@ -244,8 +244,7 @@ fn unscramble_round(
 
 pub fn encode(master: &[u8; 32], data: &[u8]) -> String {
     let p = Profile::new(master);
-    let mut salt = vec![0u8; p.salt_mask.len()];
-    rand::thread_rng().fill_bytes(&mut salt);
+    let salt: Vec<u8> = (0..p.salt_mask.len()).map(|_| rand::random()).collect();
 
     let mut body = data.to_vec();
     for round in 0..p.rounds {
