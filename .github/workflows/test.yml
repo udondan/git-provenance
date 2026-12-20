@@ -108,6 +108,8 @@ jobs:
     permissions:
       contents: read
       id-token: write # Codecov upload via OIDC
+    outputs:
+      crate: ${{ steps.crate.outputs.present }}
     steps:
       - name: Check turn
         if: needs.boarding-gate.result == 'failure' || needs.boarding-gate.result == 'cancelled'
@@ -188,15 +190,15 @@ jobs:
     timeout-minutes: 10
     permissions:
       checks: read
-      contents: read
     steps:
       - name: Wait for Codecov
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.event.pull_request.head.sha }}
+          CRATE: ${{ needs.build.outputs.crate }}
         run: |
-          if ! gh api "repos/$REPO/contents/Cargo.toml?ref=$SHA" --silent 2>/dev/null; then
+          if [[ $CRATE != true ]]; then
             echo "No Cargo.toml yet, no coverage to check."
             exit 0
           fi
