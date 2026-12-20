@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.2](https://github.com/udondan/git-provenance/compare/v0.2.1...v0.2.2) (2026-12-20)
+
+
+### Features
+
+* push notes through the GitHub API with a token ([#25](https://github.com/udondan/git-provenance/issues/25)) ([82b48a1](https://github.com/udondan/git-provenance/commit/82b48a1ab3fb055d3ab94d4f696f6e5a2c26d9da))
+
 ## [0.2.1](https://github.com/udondan/git-provenance/compare/v0.2.0...v0.2.1) (2026-12-20)
 
 
