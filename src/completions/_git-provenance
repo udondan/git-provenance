@@ -1,0 +1,100 @@
+#compdef git-provenance
+# zsh completion for git-provenance, also as `git provenance`.
+#
+# There are two completions of git for zsh, which call different functions for
+# `git provenance`: the one of zsh `_git-provenance`, the one of git
+# `_git_provenance`. In $fpath this file has to exist under both names.
+
+# Sets the options that select the repository, as in `git -C <path>`, from the
+# variables of the completion of git that called.
+__git_provenance_repository() {
+  local dir
+  __git_provenance_args=()
+  if (( $+__git_cmd_idx )); then
+    for dir in $__git_C_args; do
+      __git_provenance_args+=("${(Q)${~dir}}")
+    done
+    [[ -z $__git_dir ]] || __git_provenance_args+=(--git-dir="${(Q)${~__git_dir}}")
+  elif [[ $service == git && -n ${opt_args[-C]} ]]; then
+    dir=${(Q)${~opt_args[-C]}}
+    __git_provenance_args=(-C "$dir")
+  fi
+}
+
+__git_provenance_refs() {
+  local -a refs
+  refs=(HEAD ${(f)"$(git $__git_provenance_args for-each-ref --format='%(refname:short)' refs/heads refs/remotes refs/tags 2>/dev/null)"})
+  _wanted revisions expl revision compadd -a refs
+}
+
+__git_provenance_remotes() {
+  local -a remotes
+  remotes=(${(f)"$(git $__git_provenance_args remote 2>/dev/null)"})
+  _wanted remotes expl remote compadd -a remotes
+}
+
+_git-provenance() {
+  local -a __git_provenance_args
+  __git_provenance_repository
+  local curcontext=$curcontext state state_descr line expl ret=1
+  typeset -A opt_args
+  _arguments -C \
+    '(- *)'{-h,--help}'[print the usage]' \
+    '(- *)'{-V,--version}'[print the version]' \
+    '1: :->command' \
+    '*:: :->argument' && ret=0
+  case $state in
+    command)
+      local -a commands
+      commands=(
+        'keygen:create key pair and config'
+        'stamp:attach an encrypted stamp as git note'
+        'pre-push:merge and push the notes ref'
+        'show:decrypt the stamps of a commit or pull request'
+        'decode:decrypt a raw stamp'
+        'completion:print the completion script of a shell'
+      )
+      _describe -t commands command commands && ret=0
+      ;;
+    argument)
+      case $words[1] in
+        keygen) _message 'host label' && ret=0 ;;
+        stamp)
+          _arguments \
+            '--print[print the stamp without storing it]' \
+            '--force[replace an existing stamp]' \
+            '1: :__git_provenance_refs' && ret=0
+          ;;
+        pre-push) _arguments '1: :__git_provenance_remotes' && ret=0 ;;
+        show) _arguments '1: :__git_provenance_refs' && ret=0 ;;
+        decode) _message stamp && ret=0 ;;
+        completion) _arguments '1:shell:(bash zsh fish)' && ret=0 ;;
+      esac
+      ;;
+  esac
+  return ret
+}
+
+# The completion of git calls this in ksh emulation, with the words of the
+# whole command line but CURRENT counted from the subcommand.
+_git_provenance() {
+  emulate -L zsh
+  setopt $_comp_options
+  if (( $+__git_cmd_idx )); then
+    words=("${(@)words[__git_cmd_idx + 1,-1]}")
+    # Keeps git from completing files when there is nothing to complete.
+    _ret=0
+  fi
+  _git-provenance "$@"
+}
+
+# Loaded from $fpath this file runs as the function itself, so it has to
+# complete right away. Otherwise it only registers the function.
+# In ksh emulation arrays start at 0, so this must not look for an index.
+if [[ " ${funcstack[*]} " == *" _git_provenance "* ]]; then
+  _git_provenance "$@"
+elif [[ " ${funcstack[*]} " == *" _git-provenance "* ]]; then
+  _git-provenance "$@"
+else
+  compdef _git-provenance git-provenance
+fi

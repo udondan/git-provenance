@@ -65,6 +65,22 @@ cargo install git-provenance
 Binaries for Linux and macOS, with signed checksums, are attached to every
 [release](https://github.com/udondan/git-provenance/releases).
 
+### Shell completion
+
+Homebrew installs the completion for bash, zsh and fish. It also completes `git provenance …`.
+
+Without Homebrew, load the script from `git-provenance` when the shell starts, so that it follows updates:
+
+```sh
+# bash, with the package bash-completion
+mkdir -p ~/.local/share/bash-completion/completions
+echo 'eval "$(git-provenance completion bash)"' > ~/.local/share/bash-completion/completions/git-provenance
+# zsh; has to come after compinit
+echo 'eval "$(git-provenance completion zsh)"' >> ~/.zshrc
+# fish
+echo 'git-provenance completion fish | source' > ~/.config/fish/completions/git-provenance.fish
+```
+
 ## Setup
 
 ### 1. On the machine that reads stamps
@@ -192,6 +208,7 @@ git-provenance show owner/repo#12
 git-provenance show HEAD                                    # a commit in the current repository
 git-provenance decode '<stamp>'                             # a raw stamp
 git-provenance stamp --print                                # print a stamp for HEAD without storing it
+git-provenance --version                                    # the version; --help lists all commands
 ```
 
 Because the binary is called `git-provenance`, `git provenance show …` works as well.
