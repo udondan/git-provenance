@@ -136,6 +136,11 @@ fn keygen_writes_private_files_once() {
     let identity = env.ctx.home.join("identity.txt");
     let mode = std::fs::metadata(&identity).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
+    let config_mode = std::fs::metadata(env.ctx.home.join("config.json"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(config_mode & 0o777, 0o600);
     let config: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(env.ctx.home.join("config.json")).unwrap())
             .unwrap();

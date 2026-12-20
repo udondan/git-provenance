@@ -3,7 +3,6 @@
 use std::io::{Read, Write};
 
 use age::x25519::Identity;
-use rand::RngCore;
 
 use crate::config::Config;
 use crate::{Ctx, Result, ensure, github, payload, seal};
@@ -30,8 +29,7 @@ pub fn keygen(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
         .open(&identity_path)?
         .write_all(identity.as_bytes())?;
 
-    let mut key = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut key);
+    let key: [u8; 32] = rand::random();
     let config = Config {
         recipient,
         obf_key: key
@@ -40,7 +38,13 @@ pub fn keygen(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
         host_label: args.first().cloned(),
         notes_ref: None,
     };
-    std::fs::write(&config_path, serde_json::to_string_pretty(&config)? + "\n")?;
+    // obf_key is meant to stay private too.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&config_path)?
+        .write_all((serde_json::to_string_pretty(&config)? + "\n").as_bytes())?;
     writeln!(out, "created {}", identity_path.display())?;
     writeln!(out, "created {}", config_path.display())?;
     Ok(())
