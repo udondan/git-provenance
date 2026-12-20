@@ -19,22 +19,34 @@ pub struct Config {
 impl Config {
     /// From `GIT_PROVENANCE_RECIPIENT` and `GIT_PROVENANCE_OBF_KEY` if both
     /// are set, for machines without a config file; else from `config.json`.
+    /// `GIT_PROVENANCE_HOST_LABEL` and `GIT_PROVENANCE_NOTES_REF` override
+    /// either source.
     pub fn load(ctx: &Ctx) -> Result<Self> {
-        if let (Some(recipient), Some(obf_key)) = (
+        let mut config = if let (Some(recipient), Some(obf_key)) = (
             ctx.var("GIT_PROVENANCE_RECIPIENT"),
             ctx.var("GIT_PROVENANCE_OBF_KEY"),
         ) {
-            return Ok(Config {
+            Config {
                 recipient: recipient.into(),
                 obf_key: obf_key.into(),
-                host_label: ctx.var("GIT_PROVENANCE_HOST_LABEL").map(Into::into),
-                notes_ref: ctx.var("GIT_PROVENANCE_NOTES_REF").map(Into::into),
-            });
-        }
-        let path = ctx.home.join("config.json");
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        Ok(serde_json::from_str(&text)?)
+                host_label: None,
+                notes_ref: None,
+            }
+        } else {
+            let path = ctx.home.join("config.json");
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            serde_json::from_str(&text)?
+        };
+        config.host_label = ctx
+            .var("GIT_PROVENANCE_HOST_LABEL")
+            .map(Into::into)
+            .or(config.host_label);
+        config.notes_ref = ctx
+            .var("GIT_PROVENANCE_NOTES_REF")
+            .map(Into::into)
+            .or(config.notes_ref);
+        Ok(config)
     }
 
     /// The short name of the notes ref, `meta` by default.

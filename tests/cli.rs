@@ -249,6 +249,17 @@ fn config_from_the_environment() {
 }
 
 #[test]
+fn environment_overrides_the_config_file() {
+    let env = Env::new();
+    let mut ctx = env.at("repo");
+    ctx.env
+        .insert("GIT_PROVENANCE_NOTES_REF".into(), "elsewhere".into());
+    ok(&ctx, &["stamp"]);
+    env.git("repo", &["notes", "--ref=elsewhere", "show", "HEAD"]);
+    assert_eq!(json_of(&ok(&ctx, &["show"]))["host"], "test-box");
+}
+
+#[test]
 fn rejects_broken_configs() {
     let env = Env::new();
     let ctx = env.at("repo");
