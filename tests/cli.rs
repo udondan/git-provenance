@@ -501,6 +501,9 @@ fn finds_stamps_of_a_rebased_pull_request() {
     use base64::Engine;
     let env = Env::new();
     let ctx = env.at("repo");
+    // A binary file too: its index line is part of the patch id.
+    std::fs::write(env.path("repo").join("b.bin"), [0u8, 1, 2, 255]).unwrap();
+    env.git("repo", &["add", "b.bin"]);
     change(&env, "repo", "a.txt", "stamped\n");
     ok(&ctx, &["stamp"]);
     let note = env.note("repo");

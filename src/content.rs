@@ -52,6 +52,7 @@ pub fn key_of_commit(ctx: &Ctx, rev: &str, write: bool) -> Option<String> {
         "--unified=3",
         "--diff-algorithm=myers",
         "--find-renames",
+        "--full-index",
         "--src-prefix=a/",
         "--dst-prefix=b/",
         rev,
