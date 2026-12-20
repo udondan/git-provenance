@@ -1,0 +1,55 @@
+---
+name: Release Please
+
+# Opens the release pull request and, once it is merged, creates the tag and
+# the draft release. Releases in this repository are immutable once
+# published, so they start as drafts; the tag starts the Publish workflow,
+# which attaches the binaries and publishes the release.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions: {}
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      # Runs with a personal token: tags created with the GITHUB_TOKEN would
+      # not start the Publish workflow, and commits pushed with it would not
+      # start the checks of the release pull request.
+      - id: release
+        uses: googleapis/release-please-action@21a2b05a5faf3c5fea4996318c611f7d506ce848 # v5.0.1
+        with:
+          token: ${{ secrets.OVERRIDE_TOKEN }}
+
+      # Renovate updates the same dependency again and again between two
+      # releases, and Release Please lists every update. This merges them
+      # into one entry in the changelog of the release pull request. The body
+      # of the pull request stays as Release Please wrote it; otherwise it
+      # would rebuild the pull request on every run.
+      - if: steps.release.outputs.release_created != 'true'
+        uses: udondan/release-please-dedupe-changelog@413f01c39f381dd55279e2abd401d41583fff2b8 # v1.0.0
+        with:
+          mode: changelog
+          token: ${{ secrets.OVERRIDE_TOKEN }}
+
+  # The same for the notes of the release, while it is still a draft.
+  release-notes:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: udondan/release-please-dedupe-changelog@413f01c39f381dd55279e2abd401d41583fff2b8 # v1.0.0
+        with:
+          mode: release
+          token: ${{ secrets.OVERRIDE_TOKEN }}
+          tag: ${{ needs.release-please.outputs.tag_name }}
