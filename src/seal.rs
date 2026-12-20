@@ -1,14 +1,11 @@
 //! Encryption of a stamp: JSON, deflate, random padding, age, obfuscation.
 //!
-//! age marks its classic X25519 keys as deprecated in favour of post-quantum
-//! ones. Existing installations and their stamps use X25519 keys, so they
-//! stay supported here.
-#![allow(deprecated)]
+//! The keys are age's hybrid post-quantum keys (ML-KEM-768 with X25519).
 
 use std::io::{Read, Write};
 
+use age::pq::{Identity, Recipient};
 use age::secrecy::ExposeSecret;
-use age::x25519::{Identity, Recipient};
 use rand::Rng;
 use serde_json::Value;
 
@@ -29,8 +26,8 @@ pub fn parse_identity(text: &str) -> Result<Identity> {
     let line = text
         .lines()
         .map(str::trim)
-        .find(|l| l.starts_with("AGE-SECRET-KEY-"))
-        .ok_or("no AGE-SECRET-KEY line in the identity file")?;
+        .find(|l| l.starts_with("AGE-SECRET-KEY-PQ-"))
+        .ok_or("no AGE-SECRET-KEY-PQ line in the identity file")?;
     Ok(line
         .parse()
         .map_err(|e: &str| format!("invalid identity: {e}"))?)
@@ -147,10 +144,10 @@ mod tests {
                 .starts_with("invalid recipient")
         );
         let error = |text: &str| parse_identity(text).err().unwrap().to_string();
-        assert!(error("AGE-SECRET-KEY-1NOPE").starts_with("invalid identity"));
-        assert_eq!(
-            error("# nothing"),
-            "no AGE-SECRET-KEY line in the identity file"
-        );
+        assert!(error("AGE-SECRET-KEY-PQ-1NOPE").starts_with("invalid identity"));
+        let missing = "no AGE-SECRET-KEY-PQ line in the identity file";
+        assert_eq!(error("# nothing"), missing);
+        // A classic X25519 key is not accepted.
+        assert_eq!(error("AGE-SECRET-KEY-1QYQSZQGPQYQSZQGPQ"), missing);
     }
 }

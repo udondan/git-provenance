@@ -49,7 +49,7 @@ No other environment variables and no process arguments are recorded, so secrets
 Layers, inside out:
 
 1. JSON, deflate-compressed, padded with random bytes to a multiple of 128 bytes, so the length gives nothing away.
-2. [age](https://age-encryption.org) encryption (X25519, ChaCha20-Poly1305) to your public key. This is the layer that protects the content.
+2. [age](https://age-encryption.org) encryption with a hybrid post-quantum key (ML-KEM-768 with X25519) to your public key. This is the layer that protects the content.
 3. Obfuscation: several rounds of splitting into chunks, reversing chunks, XOR with a separate keystream per chunk, bit rotation and shuffling; the salt hidden inside the data; base64 with a permuted alphabet; noise characters at fixed gaps.
 
 The obfuscation layer adds no cryptographic strength. It hides the format: without it, every stamp would start with the recognisable age header. All of its parameters (number of rounds, order of the per-chunk steps, chunk sizes, alphabet, noise gaps, salt position) are derived from the secret `obf_key` of your installation, so the code being public does not reveal how your stamps are structured.
@@ -85,7 +85,7 @@ Copy `config.json` (not `identity.txt`) to `~/.config/git-provenance/config.json
 Where no config file is possible, for example in a cloud sandbox, use environment variables instead:
 
 ```sh
-export GIT_PROVENANCE_RECIPIENT=age1...
+export GIT_PROVENANCE_RECIPIENT=age1pq1...
 export GIT_PROVENANCE_OBF_KEY=<64 hex chars>
 export GIT_PROVENANCE_HOST_LABEL=cloud
 ```

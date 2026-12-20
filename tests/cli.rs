@@ -145,7 +145,7 @@ fn keygen_writes_private_files_once() {
         serde_json::from_str(&std::fs::read_to_string(env.ctx.home.join("config.json")).unwrap())
             .unwrap();
     assert_eq!(config["host_label"], "test-box");
-    assert!(config["recipient"].as_str().unwrap().starts_with("age1"));
+    assert!(config["recipient"].as_str().unwrap().starts_with("age1pq1"));
     assert_eq!(config["obf_key"].as_str().unwrap().len(), 64);
     assert!(fails(&env.ctx, &["keygen"]).contains("refusing to overwrite"));
 }
