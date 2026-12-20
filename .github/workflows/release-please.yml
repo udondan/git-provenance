@@ -1,0 +1,68 @@
+---
+name: Release Please
+
+# Opens the release pull request and, once it is merged, creates the tag and
+# the draft release. Releases in this repository are immutable once
+# published, so they start as drafts; the tag starts the Publish workflow,
+# which attaches the binaries and publishes the release.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions: {}
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Runs with a personal token: tags created with the GITHUB_TOKEN would
+      # not start the Publish workflow, and commits pushed with it would not
+      # start the checks of the release pull request.
+      - id: release
+        uses: googleapis/release-please-action@21a2b05a5faf3c5fea4996318c611f7d506ce848 # v5.0.1
+        with:
+          token: ${{ secrets.OVERRIDE_TOKEN }}
+
+      # Renovate updates the same dependency again and again between two
+      # releases, and Release Please lists every update. This merges them
+      # into one entry with all pull requests, in the changelog and in the
+      # body of the release pull request, which becomes the release notes.
+      # renovate.json keeps this pin up to date.
+      - if: steps.release.outputs.pr
+        uses: actions/checkout@v7
+        with: # zizmor: ignore[artipacked] pushes to the release pull request
+          ref: ${{ fromJSON(steps.release.outputs.pr).headBranchName }}
+          token: ${{ secrets.OVERRIDE_TOKEN }}
+
+      - if: steps.release.outputs.pr
+        uses: actions/checkout@v7
+        with:
+          repository: udondan/release-please-dedupe-changelog
+          ref: 413f01c39f381dd55279e2abd401d41583fff2b8 # v1.0.0
+          path: .release-please-dedupe-changelog
+          persist-credentials: false
+
+      - if: steps.release.outputs.pr
+        name: Merge repeated dependency updates
+        env:
+          GH_TOKEN: ${{ secrets.OVERRIDE_TOKEN }}
+          PR: ${{ fromJSON(steps.release.outputs.pr).number }}
+        run: |
+          set -o pipefail
+          if [[ -f CHANGELOG.md ]]; then
+            python3 -I .release-please-dedupe-changelog/release_please_dedupe_changelog changelog < CHANGELOG.md > "$RUNNER_TEMP/CHANGELOG.md"
+            cp "$RUNNER_TEMP/CHANGELOG.md" CHANGELOG.md
+          fi
+          if ! git diff --quiet; then
+            git add CHANGELOG.md
+            git -c user.name=udondan -c user.email=6443408+udondan@users.noreply.github.com \
+              commit -m "chore: merge repeated dependency updates in the changelog"
+            git push
+          fi
+          gh pr view "$PR" -R "$GITHUB_REPOSITORY" --json body --jq .body |
+            env -u GH_TOKEN python3 -I .release-please-dedupe-changelog/release_please_dedupe_changelog notes > "$RUNNER_TEMP/body.md"
+          gh pr edit "$PR" -R "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/body.md"
