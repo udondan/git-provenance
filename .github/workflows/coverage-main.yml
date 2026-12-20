@@ -43,13 +43,26 @@ jobs:
         with:
           persist-credentials: false
 
+      # The repository starts with its setup and gets its crate afterwards.
+      # Until then there is nothing to measure.
+      - name: Look for the crate
+        id: crate
+        run: |
+          if [[ -f Cargo.toml ]]; then
+            echo "present=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "::notice::No Cargo.toml yet, nothing to measure."
+          fi
+
       - name: Install stable toolchain
+        if: steps.crate.outputs.present
         run: |
           rustup update stable
           rustup default stable
           rustup component add llvm-tools-preview
 
       - name: Install cargo-llvm-cov
+        if: steps.crate.outputs.present
         uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-llvm-cov
@@ -57,14 +70,17 @@ jobs:
       # Restores the cache the Test workflow saves on main, but doesn't write
       # its own entry.
       - name: Rust dependency cache
+        if: steps.crate.outputs.present
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: false
 
       - name: Test
+        if: steps.crate.outputs.present
         run: cargo llvm-cov --lcov --output-path lcov.info
 
       - name: Upload coverage to Codecov
+        if: steps.crate.outputs.present
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           use_oidc: true
