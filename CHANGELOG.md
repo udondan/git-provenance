@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.3](https://github.com/udondan/git-provenance/compare/v0.2.2...v0.2.3) (2026-12-20)
+
+
+### Features
+
+* add shell completion, --version and --help ([#30](https://github.com/udondan/git-provenance/issues/30)) ([143f9a0](https://github.com/udondan/git-provenance/commit/143f9a0ec61853b5d962c779640ac8b814ce3e85))
+
 ## [0.2.2](https://github.com/udondan/git-provenance/compare/v0.2.1...v0.2.2) (2026-12-20)
 
 
