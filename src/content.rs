@@ -39,6 +39,10 @@ pub fn key_of_commit(ctx: &Ctx, rev: &str, write: bool) -> Option<String> {
     // Fixed rendering, so the key does not depend on the diff settings of
     // the machine; GitHub's patches use the same.
     let patch = ctx.git(&[
+        "-c",
+        "diff.interHunkContext=0",
+        "-c",
+        "diff.suppressBlankEmpty=false",
         "show",
         "--format=",
         "--no-color",
@@ -47,6 +51,7 @@ pub fn key_of_commit(ctx: &Ctx, rev: &str, write: bool) -> Option<String> {
         "--no-relative",
         "--unified=3",
         "--diff-algorithm=myers",
+        "--find-renames",
         "--src-prefix=a/",
         "--dst-prefix=b/",
         rev,

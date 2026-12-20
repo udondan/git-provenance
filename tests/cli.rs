@@ -463,7 +463,14 @@ fn finds_stamps_after_a_rebase() {
     env.git("repo", &["remote", "add", "origin", "../remote.git"]);
     env.git("repo", &["checkout", "-q", "-b", "feature"]);
     // Settings of the stamping machine don't change the key.
-    env.git("repo", &["config", "diff.context", "0"]);
+    for (key, value) in [
+        ("diff.context", "0"),
+        ("diff.renames", "false"),
+        ("diff.interHunkContext", "5"),
+        ("diff.suppressBlankEmpty", "true"),
+    ] {
+        env.git("repo", &["config", key, value]);
+    }
     change(&env, "repo", "a.txt", "1\n2\n3\n4\n5\n");
     change(&env, "repo", "a.txt", "1\n2\nthree\n4\n5\n");
     ok(&ctx, &["stamp"]);
@@ -552,9 +559,10 @@ fn logs_failures() {
     let env = Env::new();
     let ctx = env.at("repo");
     ok(&ctx, &["stamp"]);
-    let remote = "https://x-access-token:secret@127.0.0.1:9/gone.git";
+    let remote = "https://x-access-token:secret@127.0.0.1:9/gone.git?access_token=secret";
     let err = fails(&ctx, &["pre-push", remote]);
     assert!(err.contains("pushing the notes failed: "), "{err}");
+    assert!(!err.contains("secret"), "{err}");
     let path = env.ctx.home.join("log");
     let log = std::fs::read_to_string(&path).unwrap();
     assert!(

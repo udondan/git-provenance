@@ -140,11 +140,25 @@ pub fn run(
     match result {
         Ok(()) => 0,
         Err(e) => {
-            let _ = writeln!(err, "git-provenance: {e}");
+            let _ = writeln!(err, "git-provenance: {}", redact(&e.to_string()));
             log_error(ctx, args, &e.to_string());
             1
         }
     }
+}
+
+/// `text` with the credentials of URLs removed: their user info and query.
+fn redact(text: &str) -> String {
+    text.split_whitespace()
+        .map(|word| {
+            let word = payload::without_credentials(word);
+            let cut = word
+                .find("://")
+                .and_then(|at| word[at..].find('?').map(|q| at + q));
+            cut.map_or(word.clone(), |q| word[..q].to_string())
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Appends a failure to `log` in the config directory. The hooks hide the
@@ -153,13 +167,6 @@ fn log_error(ctx: &Ctx, args: &[String], message: &str) {
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    // Remote URLs may carry tokens: never write those down.
-    let redact = |text: &str| {
-        text.split_whitespace()
-            .map(payload::without_credentials)
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
     let line = format!(
         "{ts} {} {}: {}\n",
         ctx.cwd.display(),
