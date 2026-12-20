@@ -47,6 +47,8 @@ $(archive x86_64-unknown-linux-musl)
     bin.install "git-provenance"
     bash_completion.install "completions/git-provenance.bash" => "git-provenance"
     zsh_completion.install "completions/_git-provenance"
+    # The completion of git for zsh looks for this name.
+    zsh_completion.install_symlink "_git-provenance" => "_git_provenance"
     fish_completion.install "completions/git-provenance.fish"
   end
 

@@ -69,14 +69,14 @@ Binaries for Linux and macOS, with signed checksums, are attached to every
 
 Homebrew installs the completion for bash, zsh and fish. It also completes `git provenance …`.
 
-Without Homebrew, install a file that loads the script from `git-provenance`, so that it follows updates:
+Without Homebrew, load the script from `git-provenance` when the shell starts, so that it follows updates:
 
 ```sh
 # bash, with the package bash-completion
 mkdir -p ~/.local/share/bash-completion/completions
 echo 'eval "$(git-provenance completion bash)"' > ~/.local/share/bash-completion/completions/git-provenance
-# zsh, in a directory of your $fpath
-printf '%s\n' '#compdef git-provenance' 'eval "$(git-provenance completion zsh)"' > "${fpath[1]}/_git-provenance"
+# zsh; has to come after compinit
+echo 'eval "$(git-provenance completion zsh)"' >> ~/.zshrc
 # fish
 echo 'git-provenance completion fish | source' > ~/.config/fish/completions/git-provenance.fish
 ```
