@@ -71,10 +71,28 @@ pub fn stamp(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
     }
     ctx.git(&["notes", &notes_ref, "add", "-f", "-m", &stamp, rev])
         .ok_or("git notes add failed")?;
-    // The same stamp under the patch id, which a rebase keeps.
+    // The same stamp under the patch id, which a rebase keeps. Commits with
+    // the same changes, such as cherry-picks, share the key: keep them all.
     if let Some(key) = content::key_of_commit(ctx, rev, true) {
-        ctx.git(&["notes", &notes_ref, "add", "-f", "-m", &stamp, &key])
-            .ok_or("git notes add failed")?;
+        let existing = ctx
+            .git(&["notes", &notes_ref, "show", &key])
+            .unwrap_or_default();
+        let mut stamps: Vec<&str> = existing.lines().filter(|l| !l.trim().is_empty()).collect();
+        stamps.retain(|l| *l != stamp);
+        stamps.push(&stamp);
+        ctx.git(&[
+            "notes",
+            &notes_ref,
+            "add",
+            "-f",
+            "-m",
+            &stamps.join(
+                "
+",
+            ),
+            &key,
+        ])
+        .ok_or("git notes add failed")?;
     }
     Ok(())
 }

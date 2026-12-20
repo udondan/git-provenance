@@ -462,7 +462,10 @@ fn finds_stamps_after_a_rebase() {
     env.git_in(env.path(""), &["init", "-q", "--bare", "remote.git"]);
     env.git("repo", &["remote", "add", "origin", "../remote.git"]);
     env.git("repo", &["checkout", "-q", "-b", "feature"]);
-    change(&env, "repo", "a.txt", "feature\n");
+    // Settings of the stamping machine don't change the key.
+    env.git("repo", &["config", "diff.context", "0"]);
+    change(&env, "repo", "a.txt", "1\n2\n3\n4\n5\n");
+    change(&env, "repo", "a.txt", "1\n2\nthree\n4\n5\n");
     ok(&ctx, &["stamp"]);
     let before = env.git("repo", &["rev-parse", "HEAD"]);
 
@@ -545,15 +548,42 @@ esac"#,
 
 #[test]
 fn logs_failures() {
+    use std::os::unix::fs::PermissionsExt;
     let env = Env::new();
     let ctx = env.at("repo");
     ok(&ctx, &["stamp"]);
-    env.git("repo", &["remote", "add", "origin", "../gone.git"]);
-    let err = fails(&ctx, &["pre-push", "origin"]);
+    let remote = "https://x-access-token:secret@127.0.0.1:9/gone.git";
+    let err = fails(&ctx, &["pre-push", remote]);
     assert!(err.contains("pushing the notes failed: "), "{err}");
-    let log = std::fs::read_to_string(env.ctx.home.join("log")).unwrap();
+    let path = env.ctx.home.join("log");
+    let log = std::fs::read_to_string(&path).unwrap();
     assert!(
-        log.contains("pre-push origin: pushing the notes failed"),
+        log.contains("pre-push https://127.0.0.1:9/gone.git: pushing the notes failed"),
         "{log}"
     );
+    assert!(!log.contains("secret"), "{log}");
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn keeps_every_stamp_of_the_same_changes() {
+    let env = Env::new();
+    let ctx = env.at("repo");
+    change(&env, "repo", "a.txt", "same\n");
+    ok(&ctx, &["stamp"]);
+    ok(&ctx, &["stamp", "--force"]);
+    let head = env.git("repo", &["rev-parse", "HEAD"]);
+    let list = env.git("repo", &["notes", "--ref=meta", "list"]);
+    let key = list
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .map(|(_, object)| object)
+        .find(|object| *object != head)
+        .unwrap()
+        .to_string();
+    let note = env.git("repo", &["notes", "--ref=meta", "show", &key]);
+    assert_eq!(note.lines().count(), 2, "{note}");
+    // The commit itself has the new stamp only.
+    assert_eq!(env.note("repo").lines().count(), 1);
 }

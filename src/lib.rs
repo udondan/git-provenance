@@ -15,6 +15,7 @@ mod seal;
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -152,12 +153,24 @@ fn log_error(ctx: &Ctx, args: &[String], message: &str) {
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let cwd = ctx.cwd.display();
-    let line = format!("{ts} {cwd} {}: {message}\n", args.join(" "));
+    // Remote URLs may carry tokens: never write those down.
+    let redact = |text: &str| {
+        text.split_whitespace()
+            .map(payload::without_credentials)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let line = format!(
+        "{ts} {} {}: {}\n",
+        ctx.cwd.display(),
+        redact(&args.join(" ")),
+        redact(message)
+    );
     let _ = std::fs::create_dir_all(&ctx.home);
     let _ = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
+        .mode(0o600)
         .open(ctx.home.join("log"))
         .and_then(|mut file| file.write_all(line.as_bytes()));
 }

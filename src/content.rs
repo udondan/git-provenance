@@ -36,6 +36,20 @@ pub fn key_of_patch(ctx: &Ctx, patch: &str, write: bool) -> Option<String> {
 
 /// The key of the changes of a commit in the current repository.
 pub fn key_of_commit(ctx: &Ctx, rev: &str, write: bool) -> Option<String> {
-    let patch = ctx.git(&["show", "--format=", "--no-color", "--no-ext-diff", rev])?;
+    // Fixed rendering, so the key does not depend on the diff settings of
+    // the machine; GitHub's patches use the same.
+    let patch = ctx.git(&[
+        "show",
+        "--format=",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-relative",
+        "--unified=3",
+        "--diff-algorithm=myers",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        rev,
+    ])?;
     key_of_patch(ctx, &patch, write)
 }
