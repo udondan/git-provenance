@@ -37,6 +37,8 @@ impl Env {
             cwd: dir.path().join("repo"),
             env,
             gh: "gh".into(),
+            // Nothing listens here: tests never reach GitHub.
+            api: "http://127.0.0.1:9".into(),
         };
         let env = Env { dir, ctx };
         ok(&env.ctx, &["keygen", "test-box"]);
@@ -664,4 +666,445 @@ fn prefers_the_stamp_of_the_commit_on_the_remote() {
     let out = ok(&other, &["show", &stamped]);
     assert!(out.starts_with(&format!("{stamped}\n")), "{out}");
     assert_eq!(json_of(&out)["commit"], stamped.as_str());
+}
+
+/// Answers a request in place of the server: method, path and the number of
+/// earlier requests with the same method and path.
+type Override = Box<dyn Fn(&str, &str, usize) -> Option<(u16, String)> + Send>;
+
+/// A stand-in for the GitHub API of `o/r`, backed by a bare repository.
+struct Api {
+    url: String,
+    /// Method, path and `Authorization` header of every request.
+    requests: std::sync::Arc<std::sync::Mutex<Vec<(String, String, String)>>>,
+}
+
+impl Api {
+    fn new(env: &Env, instead: Override) -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = requests.clone();
+        let repo = BareRepo {
+            dir: env.path("remote.git"),
+            env: env.ctx.env.clone(),
+        };
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let (method, path, auth, body) = read_request(&mut stream);
+                let earlier = {
+                    let mut log = log.lock().unwrap();
+                    let same = |r: &&(String, String, String)| r.0 == method && r.1 == path;
+                    let count = log.iter().filter(same).count();
+                    log.push((method.clone(), path.clone(), auth));
+                    count
+                };
+                let (status, answer) = instead(&method, &path, earlier)
+                    .unwrap_or_else(|| repo.answer(&method, &path, &body));
+                write_answer(&mut stream, status, &answer);
+            }
+        });
+        Api { url, requests }
+    }
+
+    fn count(&self, method: &str) -> usize {
+        let requests = self.requests.lock().unwrap();
+        requests.iter().filter(|r| r.0 == method).count()
+    }
+}
+
+fn read_request(stream: &mut std::net::TcpStream) -> (String, String, String, serde_json::Value) {
+    use std::io::{BufRead, Read, Write};
+    let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let mut first = line.split_whitespace().map(String::from);
+    let (method, path) = (first.next().unwrap(), first.next().unwrap());
+    let (mut auth, mut length) = (String::new(), 0);
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let Some((name, value)) = line.trim().split_once(": ") else {
+            break;
+        };
+        match name.to_ascii_lowercase().as_str() {
+            "authorization" => auth = value.into(),
+            "content-length" => length = value.parse().unwrap(),
+            "expect" => stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").unwrap(),
+            _ => {}
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).unwrap();
+    let body = serde_json::from_slice(&body).unwrap_or_default();
+    (method, path, auth, body)
+}
+
+fn write_answer(stream: &mut std::net::TcpStream, status: u16, answer: &str) {
+    use std::io::Write;
+    // The answer of a redirect is its target.
+    let location = match status {
+        301 => format!("Location: {answer}\r\n"),
+        _ => String::new(),
+    };
+    write!(
+        stream,
+        "HTTP/1.1 {status} x\r\n{location}Content-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+        answer.len()
+    )
+    .unwrap();
+}
+
+struct BareRepo {
+    dir: PathBuf,
+    env: BTreeMap<String, String>,
+}
+
+impl BareRepo {
+    fn git(&self, args: &[&str], input: &str) -> Option<String> {
+        use std::io::Write;
+        let mut child = Command::new("git")
+            .args(args)
+            .current_dir(&self.dir)
+            .env_clear()
+            .envs(&self.env)
+            .env("GIT_INDEX_FILE", self.dir.join("api-index"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let out = child.wait_with_output().unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        out.status.success().then(|| text.trim_end().to_string())
+    }
+
+    fn answer(&self, method: &str, path: &str, body: &serde_json::Value) -> (u16, String) {
+        let path = path.strip_prefix("/repos/o/r/git/").unwrap();
+        let (kind, rest) = path.split_once('/').unwrap_or((path, ""));
+        let answer = match (method, kind) {
+            ("GET", "ref") => self
+                .git(
+                    &["rev-parse", "-q", "--verify", &format!("refs/{rest}")],
+                    "",
+                )
+                .map(|sha| serde_json::json!({"object": {"sha": sha}}))
+                .ok_or(404),
+            ("GET", "commits") => {
+                let tree = self.git(&["rev-parse", &format!("{rest}^{{tree}}")], "");
+                Ok(serde_json::json!({"tree": {"sha": tree}}))
+            }
+            ("GET", "trees") => {
+                let tree = rest.strip_suffix("?recursive=1").unwrap();
+                let list = self.git(&["ls-tree", "-r", tree], "").unwrap();
+                let entries: Vec<_> = list
+                    .lines()
+                    .map(|line| {
+                        let (meta, path) = line.split_once('\t').unwrap();
+                        let sha = meta.split(' ').nth(2).unwrap();
+                        serde_json::json!({"type": "blob", "path": path, "sha": sha})
+                    })
+                    .collect();
+                Ok(serde_json::json!({"tree": entries, "truncated": false}))
+            }
+            ("GET", "blobs") => {
+                use base64::Engine;
+                let text = self.git(&["cat-file", "-p", rest], "").unwrap() + "\n";
+                let content = base64::engine::general_purpose::STANDARD.encode(text);
+                Ok(serde_json::json!({"content": content}))
+            }
+            ("POST", "trees") => Ok(self.create_tree(body)),
+            ("POST", "commits") => {
+                let mut args = vec!["commit-tree", body["tree"].as_str().unwrap()];
+                for parent in body["parents"].as_array().unwrap() {
+                    args.extend(["-p", parent.as_str().unwrap()]);
+                }
+                args.extend(["-m", body["message"].as_str().unwrap()]);
+                Ok(serde_json::json!({"sha": self.git(&args, "").unwrap()}))
+            }
+            ("POST", "refs") => {
+                let (name, sha) = (body["ref"].as_str(), body["sha"].as_str());
+                let none = "0".repeat(40);
+                self.git(&["update-ref", name.unwrap(), sha.unwrap(), &none], "")
+                    .map(|_| serde_json::json!({}))
+                    .ok_or(422)
+            }
+            ("PATCH", "refs") => {
+                assert_eq!(body["force"], false);
+                let (name, sha) = (format!("refs/{rest}"), body["sha"].as_str().unwrap());
+                self.git(&["merge-base", "--is-ancestor", &name, sha], "")
+                    .and_then(|_| self.git(&["update-ref", &name, sha], ""))
+                    .map(|_| serde_json::json!({}))
+                    .ok_or(422)
+            }
+            _ => panic!("unexpected request: {method} {path}"),
+        };
+        match answer {
+            Ok(value) => (200, value.to_string()),
+            Err(status) => (status, r#"{"message":"refused"}"#.into()),
+        }
+    }
+
+    fn create_tree(&self, body: &serde_json::Value) -> serde_json::Value {
+        let base = body["base_tree"].as_str().unwrap_or("--empty");
+        self.git(&["read-tree", base], "").unwrap();
+        for entry in body["tree"].as_array().unwrap() {
+            let content = entry["content"].as_str().unwrap();
+            let blob = self.git(&["hash-object", "-w", "--stdin"], content);
+            let info = format!(
+                "100644,{},{}",
+                blob.unwrap(),
+                entry["path"].as_str().unwrap()
+            );
+            self.git(&["update-index", "--add", "--cacheinfo", &info], "")
+                .unwrap();
+        }
+        serde_json::json!({"sha": self.git(&["write-tree"], "").unwrap()})
+    }
+}
+
+const TOKEN: &str = "github_pat_must-not-leak";
+
+/// A repository with a pushed, stamped commit, whose remote looks like GitHub
+/// for pushes, and a context with a token for the stand-in of the API.
+fn api_env(instead: Override) -> (Env, Ctx, Api) {
+    let env = Env::new();
+    env.git_in(env.path(""), &["init", "-q", "--bare", "remote.git"]);
+    env.git("repo", &["remote", "add", "origin", "../remote.git"]);
+    change(&env, "repo", "a.txt", "one\n");
+    env.git("repo", &["push", "-q", "origin", "main"]);
+    github_push_url(&env, "repo");
+    let api = Api::new(&env, instead);
+    let mut ctx = env.at("repo");
+    ctx.api.clone_from(&api.url);
+    ctx.env
+        .insert("GIT_PROVENANCE_GITHUB_TOKEN".into(), TOKEN.into());
+    ok(&ctx, &["stamp"]);
+    (env, ctx, api)
+}
+
+fn github_push_url(env: &Env, sub: &str) {
+    let url = "https://github.com/o/r.git";
+    env.git(sub, &["remote", "set-url", "--push", "origin", url]);
+}
+
+#[test]
+fn writes_notes_through_the_api() {
+    let (env, mut ctx, api) = api_env(Box::new(|_, _, _| None));
+    // Proxies are ignored; nothing listens on this one.
+    for key in ["http_proxy", "HTTPS_PROXY", "ALL_PROXY"] {
+        ctx.env.insert(key.into(), "http://127.0.0.1:9".into());
+    }
+    ok(&ctx, &["pre-push", "origin"]);
+    for (_, _, auth) in api.requests.lock().unwrap().iter() {
+        assert_eq!(auth, &format!("Bearer {TOKEN}"));
+    }
+    let left: Vec<_> = std::fs::read_dir(env.path("repo/.git"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("git-provenance"))
+        .collect();
+    assert_eq!(left, Vec::<String>::new());
+
+    // Git reads the notes, with the same blobs as the local ones.
+    env.git_in(env.path(""), &["clone", "-q", "remote.git", "clone"]);
+    let clone = env.at("clone");
+    let shown = ok(&clone, &["show"]);
+    assert_eq!(json_of(&shown)["host"], "test-box");
+    assert!(!shown.contains(TOKEN));
+    let list = ["notes", "--ref=meta", "list"];
+    assert_eq!(env.git("remote.git", &list), env.git("repo", &list));
+
+    // Nothing is new the second time, also when the remote is a URL.
+    let writes = api.count("POST");
+    ok(&ctx, &["pre-push", "https://github.com/o/r"]);
+    assert_eq!((api.count("POST"), api.count("PATCH")), (writes, 0));
+}
+
+#[test]
+fn merges_notes_through_the_api() {
+    let (env, ctx, api) = api_env(Box::new(|_, _, _| None));
+    // Another machine stamped the same commit and one more, with fan-out.
+    env.git_in(env.path(""), &["clone", "-q", "remote.git", "other"]);
+    let other = env.at("other");
+    ok(&other, &["stamp"]);
+    let shared = env.git("repo", &["rev-parse", "HEAD"]);
+    let theirs = env.note("other");
+    let ours = env.note("repo");
+    change(&env, "other", "b.txt", "two\n");
+    ok(&other, &["stamp"]);
+    let second = env.git("other", &["rev-parse", "HEAD"]);
+    let repo = BareRepo {
+        dir: env.path("other/.git"),
+        env: env.ctx.env.clone(),
+    };
+    let tree = env.git("other", &["ls-tree", "-r", "refs/notes/meta"]);
+    let fanned: Vec<String> = tree
+        .lines()
+        .map(|line| {
+            let (meta, path) = line.split_once('\t').unwrap();
+            let sha = meta.split(' ').nth(2).unwrap();
+            format!("100644 {sha}\t{}/{}\n", &path[..2], &path[2..])
+        })
+        .collect();
+    repo.git(&["read-tree", "--empty"], "").unwrap();
+    repo.git(&["update-index", "--index-info"], &fanned.concat())
+        .unwrap();
+    let tree = repo.git(&["write-tree"], "").unwrap();
+    let commit = repo.git(&["commit-tree", &tree, "-m", "x"], "").unwrap();
+    env.git(
+        "other",
+        &["push", "-q", "origin", &format!("{commit}:refs/notes/meta")],
+    );
+
+    ok(&ctx, &["pre-push", "origin"]);
+    let note = |id: &str| env.git("remote.git", &["notes", "--ref=meta", "show", id]);
+    let mut expected = vec![ours.as_str(), theirs.as_str()];
+    expected.sort_unstable();
+    assert_eq!(note(&shared).lines().collect::<Vec<_>>(), expected);
+    assert_eq!(note(&second), env.note("other"));
+    let paths = env.git(
+        "remote.git",
+        &["ls-tree", "-r", "--name-only", "refs/notes/meta"],
+    );
+    assert!(paths.lines().all(|path| path.contains('/')), "{paths}");
+
+    // The remote has every stamp now, although the local note differs.
+    ok(&ctx, &["pre-push", "origin"]);
+    assert_eq!(api.count("PATCH"), 1);
+}
+
+#[test]
+fn retries_when_the_notes_moved() {
+    let moved = || Some((422, r#"{"message":"moved"}"#.to_string()));
+    let refs = "/repos/o/r/git/refs";
+    let (_env, ctx, api) = api_env(Box::new(move |method, path, earlier| {
+        (method == "POST" && path == refs && earlier == 0)
+            .then(moved)
+            .flatten()
+    }));
+    ok(&ctx, &["pre-push", "origin"]);
+    assert_eq!(api.count("POST"), 6);
+
+    let (_env, ctx, api) = api_env(Box::new(move |_, path, _| {
+        (path == refs).then(moved).flatten()
+    }));
+    let err = fails(&ctx, &["pre-push", "origin"]);
+    assert!(err.contains("POST git/refs: HTTP 422: moved"), "{err}");
+    assert_eq!(api.count("POST"), 9);
+}
+
+#[test]
+fn reports_failures_of_the_api() {
+    let cases = [
+        (
+            "/repos/o/r/git/ref/notes/meta",
+            401,
+            r#"{"message":"Bad credentials"}"#,
+            "HTTP 401: Bad credentials",
+        ),
+        (
+            "/repos/o/r/git/trees",
+            403,
+            "not json",
+            "POST git/trees: HTTP 403: no message",
+        ),
+        (
+            "/repos/o/r/git/refs",
+            500,
+            "{}",
+            "POST git/refs: HTTP 500: no message",
+        ),
+        (
+            "/repos/o/r/git/commits",
+            201,
+            "{}",
+            "unexpected answer, /sha is missing",
+        ),
+    ];
+    for (at, status, answer, expected) in cases {
+        let (env, ctx, _api) = api_env(Box::new(move |_, path, _| {
+            (path == at).then(|| (status, answer.to_string()))
+        }));
+        let err = fails(&ctx, &["pre-push", "origin"]);
+        assert!(err.contains("through the GitHub API failed"), "{err}");
+        assert!(err.contains(expected), "{err}");
+        let log = std::fs::read_to_string(env.ctx.home.join("log")).unwrap();
+        assert!(log.contains(expected), "{log}");
+        assert!(!err.contains(TOKEN) && !log.contains(TOKEN));
+    }
+
+    let (_env, mut ctx, _api) = api_env(Box::new(|_, path, earlier| {
+        (path.contains("/trees/") && earlier == 0)
+            .then(|| (200, r#"{"tree":[],"truncated":true}"#.to_string()))
+    }));
+    ok(&ctx, &["pre-push", "origin"]);
+    assert!(fails(&ctx, &["pre-push", "origin"]).contains("too many notes"));
+    ctx.api = "http://127.0.0.1:9".into();
+    assert!(fails(&ctx, &["pre-push", "origin"]).contains("curl: (7)"));
+    ctx.env
+        .insert("GIT_PROVENANCE_GITHUB_TOKEN".into(), "a\"b".into());
+    assert!(fails(&ctx, &["pre-push", "origin"]).contains("invalid characters"));
+}
+
+#[test]
+fn uses_the_api_only_with_a_token_and_github() {
+    let (env, mut ctx, api) = api_env(Box::new(|_, _, _| None));
+    // Another remote: pushed with git although there is a token.
+    ok(&ctx, &["pre-push", "../remote.git"]);
+    assert_eq!(api.count("GET"), 0);
+
+    // The token of the config file; an empty variable turns it off.
+    let path = env.ctx.home.join("config.json");
+    let mut config: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    config["github_token"] = "from-config".into();
+    std::fs::write(&path, config.to_string()).unwrap();
+    env.git(
+        "repo",
+        &["remote", "set-url", "--push", "origin", "../remote.git"],
+    );
+    ctx.env
+        .insert("GIT_PROVENANCE_GITHUB_TOKEN".into(), String::new());
+    ok(&ctx, &["pre-push", "origin"]);
+    assert_eq!(api.count("GET"), 0);
+    github_push_url(&env, "repo");
+    ctx.env.remove("GIT_PROVENANCE_GITHUB_TOKEN");
+    ok(&ctx, &["pre-push", "origin"]);
+    let requests = api.requests.lock().unwrap();
+    assert_eq!(requests[0].2, "Bearer from-config");
+}
+
+#[test]
+fn writes_notes_to_every_push_url() {
+    let (env, ctx, api) = api_env(Box::new(|_, path, earlier| {
+        (path.contains("/ref/") && earlier == 0).then(|| (500, "{}".to_string()))
+    }));
+    env.git_in(env.path(""), &["init", "-q", "--bare", "mirror.git"]);
+    let mirror = env.path("mirror.git").display().to_string();
+    env.git(
+        "repo",
+        &["remote", "set-url", "--push", "--add", "origin", &mirror],
+    );
+    let list = ["notes", "--ref=meta", "list"];
+    // The mirror gets the notes although GitHub fails.
+    assert!(fails(&ctx, &["pre-push", "origin"]).contains("HTTP 500"));
+    assert_eq!(env.git("mirror.git", &list), env.git("repo", &list));
+    ok(&ctx, &["pre-push", "origin"]);
+    assert_eq!(env.git("remote.git", &list), env.git("repo", &list));
+    assert_eq!(api.count("GET"), 2);
+}
+
+#[test]
+fn follows_the_redirects_of_a_renamed_repository() {
+    let (env, ctx, api) = api_env(Box::new(|_, path, _| {
+        let rest = path.strip_prefix("/repos/o/old/")?;
+        Some((301, format!("/repos/o/r/{rest}")))
+    }));
+    ok(&ctx, &["pre-push", "https://github.com/o/old.git"]);
+    let list = ["notes", "--ref=meta", "list"];
+    assert_eq!(env.git("remote.git", &list), env.git("repo", &list));
+    assert_eq!(api.count("POST"), 6);
 }

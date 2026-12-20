@@ -94,6 +94,26 @@ export GIT_PROVENANCE_HOST_LABEL=cloud
 
 The config directory can be moved with `GIT_PROVENANCE_HOME`, the notes ref with `notes_ref` or `GIT_PROVENANCE_NOTES_REF` (default `meta`).
 
+#### Write the notes through the GitHub API
+
+By default the notes are pushed with git. Where that does not work, for example behind a git proxy that only lets branches through, set a GitHub token:
+
+```sh
+export GIT_PROVENANCE_GITHUB_TOKEN=github_pat_...
+```
+
+or add it as `github_token` to `config.json`. The environment variable wins; set it to an empty value to turn the token of the config file off. `GITHUB_TOKEN` and `GH_TOKEN` are not used.
+
+With a token, `pre-push` writes the notes of GitHub repositories through the API and never with git. This needs `curl`. Remotes on other hosts are still pushed to with git.
+
+- Use a [fine-grained token](https://github.com/settings/personal-access-tokens) with the permission *Contents: Read and write*, limited to the repositories you need.
+- The token is stored in plain text in `config.json`. Keep the file private when you copy it (`chmod 600`).
+- The requests go straight to `api.github.com` and ignore proxy settings such as `HTTPS_PROXY`.
+- A remote on `localhost` or `127.0.0.1` is taken for a git proxy in front of GitHub: the last two parts of its path are the owner and the repository.
+- The API cannot write to an empty repository. The notes of the first push are added by the next one, like all notes that are missing on GitHub.
+
+`show` still reads pull requests with `gh` and its login.
+
 ### 3. Git hooks
 
 Use global hooks via `core.hooksPath`:

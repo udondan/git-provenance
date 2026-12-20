@@ -14,13 +14,17 @@ pub struct Config {
     pub host_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes_ref: Option<String>,
+    /// Token for the GitHub API. With one, the notes of GitHub repositories
+    /// are written through the API instead of a git push.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_token: Option<String>,
 }
 
 impl Config {
     /// From `GIT_PROVENANCE_RECIPIENT` and `GIT_PROVENANCE_OBF_KEY` if both
     /// are set, for machines without a config file; else from `config.json`.
-    /// `GIT_PROVENANCE_HOST_LABEL` and `GIT_PROVENANCE_NOTES_REF` override
-    /// either source.
+    /// `GIT_PROVENANCE_HOST_LABEL`, `GIT_PROVENANCE_NOTES_REF` and
+    /// `GIT_PROVENANCE_GITHUB_TOKEN` override either source.
     pub fn load(ctx: &Ctx) -> Result<Self> {
         let mut config = if let (Some(recipient), Some(obf_key)) = (
             ctx.var("GIT_PROVENANCE_RECIPIENT"),
@@ -31,6 +35,7 @@ impl Config {
                 obf_key: obf_key.into(),
                 host_label: None,
                 notes_ref: None,
+                github_token: None,
             }
         } else {
             let path = ctx.home.join("config.json");
@@ -46,12 +51,24 @@ impl Config {
             .var("GIT_PROVENANCE_NOTES_REF")
             .map(Into::into)
             .or(config.notes_ref);
+        config.github_token = ctx
+            .var("GIT_PROVENANCE_GITHUB_TOKEN")
+            .map(Into::into)
+            .or(config.github_token);
         Ok(config)
     }
 
     /// The short name of the notes ref, `meta` by default.
     pub fn notes_ref(&self) -> &str {
         self.notes_ref.as_deref().unwrap_or("meta")
+    }
+
+    /// The token for the GitHub API; an empty one counts as none.
+    pub fn github_token(&self) -> Option<&str> {
+        self.github_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
     }
 
     pub fn obf_key(&self) -> Result<[u8; 32]> {

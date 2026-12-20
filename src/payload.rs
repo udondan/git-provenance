@@ -131,6 +131,7 @@ mod tests {
             cwd: ".".into(),
             env: no_path(),
             gh: "gh".into(),
+            api: String::new(),
         };
         assert_eq!(process_chain(&ctx), Vec::<String>::new());
     }
@@ -158,12 +159,14 @@ mod tests {
             cwd: "/".into(),
             env: no_path(),
             gh: "gh".into(),
+            api: String::new(),
         };
         let config = Config {
             recipient: String::new(),
             obf_key: String::new(),
             host_label: None,
             notes_ref: None,
+            github_token: None,
         };
         let value = build(&ctx, &config, "HEAD");
         let expected = ["unknown", "mac"][usize::from(cfg!(target_os = "macos"))];
