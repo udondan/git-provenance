@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.2.0](https://github.com/udondan/git-provenance/compare/v0.1.0...v0.2.0) (2026-12-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* encrypt stamps with post-quantum age keys ([#19](https://github.com/udondan/git-provenance/issues/19))
+
+### Features
+
+* encrypt stamps with post-quantum age keys ([#19](https://github.com/udondan/git-provenance/issues/19)) ([58594a2](https://github.com/udondan/git-provenance/commit/58594a2c77742fb7b74c483f669029cbec730086))
+
+
+### Dependencies
+
+* **deps:** update age, hkdf, rand and sha2 ([#18](https://github.com/udondan/git-provenance/issues/18)) ([dbed5c6](https://github.com/udondan/git-provenance/commit/dbed5c65763cb3d05be375886092d71242e1e2c3))
+* **deps:** update rust crate chacha20 to v0.10.2 ([#12](https://github.com/udondan/git-provenance/issues/12)) ([b0fe46b](https://github.com/udondan/git-provenance/commit/b0fe46b095edd6ff2bf9ba4a45a8bd78220a178a))
+
 ## 0.1.0 (2026-12-20)
 
 
