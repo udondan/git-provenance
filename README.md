@@ -6,10 +6,136 @@
 [![Maintainability](https://qlty.sh/gh/udondan/projects/git-provenance/maintainability.svg)](https://qlty.sh/gh/udondan/projects/git-provenance)
 [![License](https://img.shields.io/github/license/udondan/git-provenance)](https://github.com/udondan/git-provenance/blob/main/LICENSE)
 
-Find out where a commit or pull request came from: which machine, which path,
-which worktree, which AI agent session, which automation.
+Find out where a commit or pull request came from: which machine, which path, which worktree, which AI agent session, which automation.
 
-`git-provenance` attaches an encrypted provenance stamp to every commit as a
-git note. Only the holder of the private key can read it.
+When several machines, AI agent sessions and scheduled automations open pull requests in many repositories, it becomes hard to tell where a given PR was created. Sometimes a session that fixed a problem in one repository rolls the same fix out to twenty others. `git-provenance` attaches an encrypted provenance stamp to every commit, so you can trace it back later.
 
-The code is not in the repository yet.
+- **Not visible.** The stamp is stored as a [git note](https://git-scm.com/docs/git-notes) under `refs/notes/meta`. It is not part of the commit message, and GitHub does not display notes.
+- **Encrypted.** Only the holder of the private key can read stamps. Machines that write stamps only need the public key.
+- **No shared state.** No mapping file to sync between machines. The stamp travels with the repository.
+
+## How it works
+
+```text
+post-commit hook ──► git-provenance stamp ──► git note on the commit (refs/notes/meta)
+pre-push hook    ──► git-provenance pre-push ──► merges remote notes, pushes refs/notes/meta
+you              ──► git-provenance show <PR URL> ──► decrypted stamps of the PR's commits
+```
+
+A stamp contains:
+
+| Field | Content |
+| --- | --- |
+| `host` | label of the machine (`mac`, `pi`, `cloud`, …, from the config) |
+| `hostname`, `user` | system hostname and user |
+| `path` | top level of the working tree |
+| `worktree`, `main_repo` | set when the commit was made in a linked worktree |
+| `branch`, `remote` | current branch and `origin` URL |
+| `env` | selected environment variables, see below |
+| `procs` | names of the parent processes (e.g. `git`, `zsh`, `claude`, `cron`) |
+| `ts` | Unix timestamp |
+
+Recorded environment variables, if set:
+
+- `GIT_PROVENANCE_TRIGGER`: set this in automations, e.g. `automation:hourly-deps`
+- `GIT_PROVENANCE_INITIATOR`: set this when one session fans out work to other repositories, e.g. `owner/repo#123`. The stamps of the follow-up PRs then point back to the PR that started it.
+- `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_SESSION_ATTENDED` (`0` when nobody watches the session, as in automations), `CLAUDE_CODE_CHILD_SESSION`: set by Claude Code. With the session ID and `path` you can resume the session: `cd <path> && claude --resume <id>`.
+- `TERM_PROGRAM`, and whether the commit was made over SSH.
+
+No other environment variables and no process arguments are recorded, so secrets don't end up in stamps.
+
+## Encryption
+
+Layers, inside out:
+
+1. JSON, deflate-compressed, padded with random bytes to a multiple of 128 bytes, so the length gives nothing away.
+2. [age](https://age-encryption.org) encryption (X25519, ChaCha20-Poly1305) to your public key. This is the layer that protects the content.
+3. Obfuscation: several rounds of splitting into chunks, reversing chunks, XOR with a separate keystream per chunk, bit rotation and shuffling; the salt hidden inside the data; base64 with a permuted alphabet; noise characters at fixed gaps.
+
+The obfuscation layer adds no cryptographic strength. It hides the format: without it, every stamp would start with the recognisable age header. All of its parameters (number of rounds, order of the per-chunk steps, chunk sizes, alphabet, noise gaps, salt position) are derived from the secret `obf_key` of your installation, so the code being public does not reveal how your stamps are structured.
+
+## Install
+
+```sh
+brew install udondan/software/git-provenance
+# or
+cargo install git-provenance
+```
+
+Binaries for Linux and macOS, with signed checksums, are attached to every
+[release](https://github.com/udondan/git-provenance/releases).
+
+## Setup
+
+### 1. On the machine that reads stamps
+
+```sh
+git-provenance keygen mac
+```
+
+This creates `~/.config/git-provenance/`:
+
+- `identity.txt`: the private key. Keep it on this machine only, and back it up: without it, existing stamps can't be read.
+- `config.json`: the public key (`recipient`), the obfuscation key (`obf_key`) and the host label.
+
+### 2. On every machine that writes stamps
+
+Copy `config.json` (not `identity.txt`) to `~/.config/git-provenance/config.json` and change `host_label`.
+
+Where no config file is possible, for example in a cloud sandbox, use environment variables instead:
+
+```sh
+GIT_PROVENANCE_RECIPIENT=age1...
+GIT_PROVENANCE_OBF_KEY=<64 hex chars>
+GIT_PROVENANCE_HOST_LABEL=cloud
+```
+
+The config directory can be moved with `GIT_PROVENANCE_HOME`, the notes ref with `notes_ref` or `GIT_PROVENANCE_NOTES_REF` (default `meta`).
+
+### 3. Git hooks
+
+Use global hooks via `core.hooksPath`:
+
+```sh
+git config --global core.hooksPath ~/.githooks
+git config --global notes.rewriteRef refs/notes/meta   # keep stamps on amend and rebase
+```
+
+`~/.githooks/post-commit`:
+
+```sh
+#!/bin/sh
+GP="$(command -v git-provenance)"
+[ -x "$GP" ] && "$GP" stamp >/dev/null 2>&1 || true
+```
+
+`~/.githooks/pre-push`:
+
+```sh
+#!/bin/sh
+REFS="$(cat)"
+GP="$(command -v git-provenance)"
+[ -x "$GP" ] && { printf '%s\n' "$REFS" | "$GP" pre-push "$1" >/dev/null 2>&1 || true; }
+```
+
+Both never fail, so a missing binary or config never blocks a commit or push.
+
+Note that a global `core.hooksPath` hides the hooks in `.git/hooks` of each repository; call them from your global hooks if you need them. Repositories that set their own `core.hooksPath` (husky, lefthook) don't run the global hooks at all.
+
+## Usage
+
+```sh
+git-provenance show https://github.com/owner/repo/pull/12   # all commits of a PR (uses gh)
+git-provenance show owner/repo#12
+git-provenance show HEAD                                    # a commit in the current repository
+git-provenance decode '<stamp>'                             # a raw stamp
+git-provenance stamp --print                                # print a stamp for HEAD without storing it
+```
+
+Because the binary is called `git-provenance`, `git provenance show …` works as well.
+
+Stamps are attached to the commits of the pull request. After a squash merge the commit on the main branch has no stamp, but the PR keeps its original commits, so `show <PR URL>` still works.
+
+## License
+
+[Apache-2.0](https://github.com/udondan/git-provenance/blob/main/LICENSE)
