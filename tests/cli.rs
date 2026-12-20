@@ -468,11 +468,12 @@ fn finds_stamps_after_a_rebase() {
         ("diff.renames", "false"),
         ("diff.interHunkContext", "5"),
         ("diff.suppressBlankEmpty", "true"),
+        ("core.quotePath", "false"),
     ] {
         env.git("repo", &["config", key, value]);
     }
-    change(&env, "repo", "a.txt", "1\n2\n3\n4\n5\n");
-    change(&env, "repo", "a.txt", "1\n2\nthree\n4\n5\n");
+    change(&env, "repo", "café.txt", "1\n2\n3\n4\n5\n");
+    change(&env, "repo", "café.txt", "1\n2\nthree\n4\n5\n");
     ok(&ctx, &["stamp"]);
     let before = env.git("repo", &["rev-parse", "HEAD"]);
 

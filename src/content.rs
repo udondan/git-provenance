@@ -47,6 +47,8 @@ pub fn key_of_commit(ctx: &Ctx, rev: &str, write: bool) -> Option<String> {
         "diff.interHunkContext=0",
         "-c",
         "diff.suppressBlankEmpty=false",
+        "-c",
+        "core.quotePath=true",
         "show",
         "--format=",
         "--no-color",
