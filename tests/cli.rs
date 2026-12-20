@@ -177,7 +177,13 @@ fn completes_in_bash() {
     // A ref name must not run as a command.
     env.git("repo", &["branch", "fe$(touch${IFS}pwned)"]);
     env.git("repo", &["remote", "add", "origin", "/nowhere"]);
+    env.git_in(env.path(""), &["init", "-q", "other"]);
+    env.commit("other");
+    env.git("other", &["branch", "elsewhere"]);
+    env.git("other", &["remote", "add", "upstream", "/nowhere"]);
+    // `__git` is the wrapper of git's completion, here for `git -C ../other`.
     let script = ok(&env.ctx, &["completion", "bash"])
+        + "[[ $2 != -C || $3 != ../other ]] || __git() { git -C ../other \"$@\"; }\n"
         + "COMP_WORDS=(\"$@\"); COMP_CWORD=$(($# - 1)); _git_provenance\n"
         + "((${#COMPREPLY[@]} == 0)) || printf '%s|' \"${COMPREPLY[@]}\"\n";
     let complete = |words: &[&str]| {
@@ -213,6 +219,14 @@ fn completes_in_bash() {
         (
             &["git", "-C", ".", "provenance", "show", "fea"],
             "feature |",
+        ),
+        (
+            &["git", "-C", "../other", "provenance", "show", "e"],
+            "elsewhere |",
+        ),
+        (
+            &["git", "-C", "../other", "provenance", "pre-push", ""],
+            "upstream |",
         ),
         (&["git", "other", ""], ""),
     ] {

@@ -13,9 +13,19 @@ __git_provenance_reply() {
 	done
 }
 
+# Runs git in the repository of the command line: the completion of git has a
+# wrapper that follows `git -C <path>` and `--git-dir`.
+__git_provenance_git() {
+	if [[ ${COMP_WORDS[0]##*/} != git-provenance ]] && declare -F __git >/dev/null; then
+		__git "$@"
+	else
+		git "$@"
+	fi 2>/dev/null
+}
+
 __git_provenance_refs() {
 	echo HEAD
-	git for-each-ref --format='%(refname:short)' refs/heads refs/remotes refs/tags 2>/dev/null
+	__git_provenance_git for-each-ref --format='%(refname:short)' refs/heads refs/remotes refs/tags
 }
 
 # The completion of git calls the function of this name for `git provenance`.
@@ -44,7 +54,7 @@ _git_provenance() {
 		fi
 		;;
 	show) ((position > 2)) || __git_provenance_reply < <(__git_provenance_refs) ;;
-	pre-push) ((position > 2)) || __git_provenance_reply < <(git remote 2>/dev/null) ;;
+	pre-push) ((position > 2)) || __git_provenance_reply < <(__git_provenance_git remote) ;;
 	completion) ((position > 2)) || __git_provenance_reply < <(printf '%s\n' bash zsh fish) ;;
 	esac
 	return 0
