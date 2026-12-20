@@ -33,6 +33,8 @@ pub struct Ctx {
     pub env: BTreeMap<String, String>,
     /// The GitHub CLI.
     pub gh: String,
+    /// Base URL of the GitHub API.
+    pub api: String,
 }
 
 impl Ctx {
@@ -51,6 +53,7 @@ impl Ctx {
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             env,
             gh: "gh".into(),
+            api: "https://api.github.com".into(),
         }
     }
 

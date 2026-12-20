@@ -37,6 +37,7 @@ pub fn keygen(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
             .fold(String::new(), |hex, b| hex + &format!("{b:02x}")),
         host_label: args.first().cloned(),
         notes_ref: None,
+        github_token: None,
     };
     // obf_key is meant to stay private too.
     std::fs::OpenOptions::new()
@@ -107,7 +108,9 @@ pub fn stamp(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
 }
 
 /// `pre-push <remote>`: merges the notes of the remote into the local ones
-/// and pushes them, so several machines can stamp the same repository.
+/// and pushes them, so several machines can stamp the same repository. With a
+/// token, the notes of a GitHub repository go through the API instead, which
+/// also works where a proxy refuses to push them.
 pub fn pre_push(ctx: &Ctx, args: &[String], stdin: &mut dyn Read) -> Result<()> {
     // git passes the refs to push on stdin; they don't matter here.
     std::io::copy(stdin, &mut std::io::sink())?;
@@ -117,6 +120,17 @@ pub fn pre_push(ctx: &Ctx, args: &[String], stdin: &mut dyn Read) -> Result<()> 
     let local = format!("refs/notes/{name}");
     if ctx.git(&["rev-parse", "-q", "--verify", &local]).is_none() {
         return Ok(());
+    }
+    if let Some(token) = config.github_token() {
+        // A remote that is given as a URL has no name to look up.
+        let url = ctx
+            .git(&["remote", "get-url", "--push", remote])
+            .unwrap_or_else(|| remote.clone());
+        if let Some(repo) = github::parse_remote(&url) {
+            github::push_notes(ctx, token, &repo, name)
+                .map_err(|e| format!("writing the notes through the GitHub API failed: {e}"))?;
+            return Ok(());
+        }
     }
     let fetched = format!("refs/notes/{name}-remote");
     if ctx

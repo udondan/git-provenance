@@ -101,6 +101,7 @@ mod tests {
             obf_key: "11".repeat(32),
             host_label: None,
             notes_ref: None,
+            github_token: None,
         }
     }
 
