@@ -490,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "git-provenance"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "age",
  "base64 0.23.1",
