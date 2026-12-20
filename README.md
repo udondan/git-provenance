@@ -78,6 +78,8 @@ This creates `~/.config/git-provenance/`:
 - `identity.txt`: the private key. Keep it on this machine only, and back it up: without it, existing stamps can't be read.
 - `config.json`: the public key (`recipient`), the obfuscation key (`obf_key`) and the host label.
 
+The keys are age's hybrid post-quantum keys. Version 0.1 used classic X25519 keys, which are no longer accepted: to upgrade, move `~/.config/git-provenance` aside, run `keygen` again and copy the new `config.json` to the machines that write stamps. Stamps written with the old key stay readable only with version 0.1 and the old key.
+
 ### 2. On every machine that writes stamps
 
 Copy `config.json` (not `identity.txt`) to `~/.config/git-provenance/config.json` and change `host_label`.
