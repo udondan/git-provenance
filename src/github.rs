@@ -8,14 +8,14 @@ use crate::{Ctx, Result};
 /// A pull request given as `https://github.com/owner/repo/pull/12` or
 /// `owner/repo#12`: the repository and the number.
 pub fn parse_pr(target: &str) -> Option<(String, String)> {
+    let is_number = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit());
     if let Some(rest) = target.split("github.com/").nth(1) {
-        let parts: Vec<&str> = rest.split('/').collect();
-        return (parts.len() >= 4 && parts[2] == "pull")
+        let parts: Vec<&str> = rest.split(['/', '#', '?']).collect();
+        return (parts.len() >= 4 && parts[2] == "pull" && is_number(parts[3]))
             .then(|| (format!("{}/{}", parts[0], parts[1]), parts[3].to_string()));
     }
     let (repo, number) = target.split_once('#')?;
-    (repo.contains('/') && !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()))
-        .then(|| (repo.to_string(), number.to_string()))
+    (repo.contains('/') && is_number(number)).then(|| (repo.to_string(), number.to_string()))
 }
 
 fn gh(ctx: &Ctx, args: &[&str], what: &str) -> Result<String> {
