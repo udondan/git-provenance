@@ -743,9 +743,14 @@ fn read_request(stream: &mut std::net::TcpStream) -> (String, String, String, se
 
 fn write_answer(stream: &mut std::net::TcpStream, status: u16, answer: &str) {
     use std::io::Write;
+    // The answer of a redirect is its target.
+    let location = match status {
+        301 => format!("Location: {answer}\r\n"),
+        _ => String::new(),
+    };
     write!(
         stream,
-        "HTTP/1.1 {status} x\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+        "HTTP/1.1 {status} x\r\n{location}Content-Length: {}\r\nConnection: close\r\n\r\n{answer}",
         answer.len()
     )
     .unwrap();
@@ -1090,4 +1095,16 @@ fn writes_notes_to_every_push_url() {
     ok(&ctx, &["pre-push", "origin"]);
     assert_eq!(env.git("remote.git", &list), env.git("repo", &list));
     assert_eq!(api.count("GET"), 2);
+}
+
+#[test]
+fn follows_the_redirects_of_a_renamed_repository() {
+    let (env, ctx, api) = api_env(Box::new(|_, path, _| {
+        let rest = path.strip_prefix("/repos/o/old/")?;
+        Some((301, format!("/repos/o/r/{rest}")))
+    }));
+    ok(&ctx, &["pre-push", "https://github.com/o/old.git"]);
+    let list = ["notes", "--ref=meta", "list"];
+    assert_eq!(env.git("remote.git", &list), env.git("repo", &list));
+    assert_eq!(api.count("POST"), 6);
 }

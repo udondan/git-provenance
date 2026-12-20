@@ -189,7 +189,10 @@ impl Api<'_> {
         let mut args = vec![
             "-q",
             "-sS",
+            // A renamed repository redirects; keep the body of a write.
             "-L",
+            "--post301",
+            "--post302",
             "--noproxy",
             "*",
             "--connect-timeout",
