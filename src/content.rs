@@ -1,0 +1,41 @@
+//! A second key for a stamp that survives a rebase.
+//!
+//! A git note belongs to a commit id, and a rebase or an update of a pull
+//! request branch on GitHub gives every commit a new id. The patch id of a
+//! commit, a hash of its diff, stays the same as long as the changes do. The
+//! stamp is therefore also attached to a blob whose content names the patch
+//! id, so it can be found again after a rebase. Commits without changes have
+//! no patch id and keep only the stamp on their commit id.
+
+use crate::Ctx;
+
+/// The id of the blob that stands for the changes of `patch`, a diff as
+/// `git show` or GitHub's patch format prints it. `write` stores the blob,
+/// which `git notes add` needs.
+pub fn key_of_patch(ctx: &Ctx, patch: &str, write: bool) -> Option<String> {
+    let line = ctx
+        .exec(
+            "git",
+            &["patch-id", "--stable"],
+            format!("{patch}\n").as_bytes(),
+        )
+        .ok()?;
+    let id = line.split_whitespace().next()?;
+    let args: &[&str] = if write {
+        &["hash-object", "-w", "--stdin"]
+    } else {
+        &["hash-object", "--stdin"]
+    };
+    ctx.exec(
+        "git",
+        args,
+        format!("git-provenance patch-id {id}\n").as_bytes(),
+    )
+    .ok()
+}
+
+/// The key of the changes of a commit in the current repository.
+pub fn key_of_commit(ctx: &Ctx, rev: &str, write: bool) -> Option<String> {
+    let patch = ctx.git(&["show", "--format=", "--no-color", "--no-ext-diff", rev])?;
+    key_of_patch(ctx, &patch, write)
+}

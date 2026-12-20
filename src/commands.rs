@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use age::pq::Identity;
 
 use crate::config::Config;
-use crate::{Ctx, Result, ensure, github, payload, seal};
+use crate::{Ctx, Result, content, ensure, github, payload, seal};
 
 /// `keygen [host-label]`: creates the key pair and `config.json`.
 pub fn keygen(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
@@ -71,6 +71,11 @@ pub fn stamp(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
     }
     ctx.git(&["notes", &notes_ref, "add", "-f", "-m", &stamp, rev])
         .ok_or("git notes add failed")?;
+    // The same stamp under the patch id, which a rebase keeps.
+    if let Some(key) = content::key_of_commit(ctx, rev, true) {
+        ctx.git(&["notes", &notes_ref, "add", "-f", "-m", &stamp, &key])
+            .ok_or("git notes add failed")?;
+    }
     Ok(())
 }
 
@@ -102,14 +107,18 @@ pub fn pre_push(ctx: &Ctx, args: &[String], stdin: &mut dyn Read) -> Result<()> 
         ]);
         ctx.git(&["update-ref", "-d", &fetched]);
     }
-    ctx.git(&[
-        "push",
-        "-q",
-        "--no-verify",
-        remote,
-        &format!("{local}:{local}"),
-    ])
-    .ok_or("pushing the notes failed")?;
+    ctx.exec(
+        "git",
+        &[
+            "push",
+            "-q",
+            "--no-verify",
+            remote,
+            &format!("{local}:{local}"),
+        ],
+        &[],
+    )
+    .map_err(|e| format!("pushing the notes failed: {e}"))?;
     Ok(())
 }
 
@@ -154,18 +163,28 @@ pub fn show(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
     }
 
     let commit = ctx.git(&["rev-parse", target]).ok_or("unknown revision")?;
-    let note = ctx
-        .git(&["notes", &format!("--ref={name}"), "show", &commit])
-        .or_else(|| {
-            // Not here yet: the stamp may be on the remote only.
-            ctx.git(&[
-                "fetch",
-                "-q",
-                "origin",
-                &format!("+refs/notes/{name}:refs/notes/{name}-remote"),
-            ])?;
-            ctx.git(&["notes", &format!("--ref={name}-remote"), "show", &commit])
-        });
+    // By commit id, else by the changes, which a rebase keeps.
+    let key = content::key_of_commit(ctx, &commit, false);
+    // From the list of the notes: the blob of the key may not exist here.
+    let lookup = |notes_ref: &str| {
+        let list = ctx.git(&["notes", &format!("--ref={notes_ref}"), "list"])?;
+        let note_of = |id: &str| {
+            list.lines()
+                .find_map(|l| l.split_once(' ').filter(|(_, o)| *o == id).map(|(n, _)| n))
+        };
+        let blob = note_of(&commit).or_else(|| note_of(key.as_deref()?))?;
+        ctx.git(&["cat-file", "-p", blob])
+    };
+    let note = lookup(name).or_else(|| {
+        // Not here yet: the stamp may be on the remote only.
+        ctx.git(&[
+            "fetch",
+            "-q",
+            "origin",
+            &format!("+refs/notes/{name}:refs/notes/{name}-remote"),
+        ])?;
+        lookup(&format!("{name}-remote"))
+    });
     let note = note.ok_or_else(|| format!("{commit}: no stamp"))?;
     print_note(&config, &identity, &commit, &note, out)
 }

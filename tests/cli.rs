@@ -447,3 +447,113 @@ fn binary_entry_point() {
     let out = run_bin(&[], &["stamp", "--print"]);
     assert!(String::from_utf8_lossy(&out.stderr).contains(".config/git-provenance/config.json"));
 }
+
+/// Commits a change of `file` in the repository `sub`.
+fn change(env: &Env, sub: &str, file: &str, text: &str) {
+    std::fs::write(env.path(sub).join(file), text).unwrap();
+    env.git(sub, &["add", file]);
+    env.git(sub, &["commit", "-q", "-m", &format!("change {file}")]);
+}
+
+#[test]
+fn finds_stamps_after_a_rebase() {
+    let env = Env::new();
+    let ctx = env.at("repo");
+    env.git_in(env.path(""), &["init", "-q", "--bare", "remote.git"]);
+    env.git("repo", &["remote", "add", "origin", "../remote.git"]);
+    env.git("repo", &["checkout", "-q", "-b", "feature"]);
+    change(&env, "repo", "a.txt", "feature\n");
+    ok(&ctx, &["stamp"]);
+    let before = env.git("repo", &["rev-parse", "HEAD"]);
+
+    // main moves on, the branch is rebased: a new commit id without a note.
+    env.git("repo", &["checkout", "-q", "main"]);
+    change(&env, "repo", "b.txt", "main\n");
+    env.git("repo", &["checkout", "-q", "feature"]);
+    env.git("repo", &["rebase", "-q", "main"]);
+    let after = env.git("repo", &["rev-parse", "HEAD"]);
+    assert_ne!(before, after);
+    assert_eq!(json_of(&ok(&ctx, &["show"]))["commit"], before.as_str());
+
+    // Another clone, which has neither the notes nor the blob of the key.
+    env.git("repo", &["push", "-q", "origin", "main", "feature"]);
+    ok(&ctx, &["pre-push", "origin"]);
+    env.git_in(
+        env.path(""),
+        &["clone", "-q", "-b", "feature", "remote.git", "other"],
+    );
+    let other = env.at("other");
+    assert_eq!(json_of(&ok(&other, &["show"]))["commit"], before.as_str());
+}
+
+#[test]
+fn finds_stamps_of_a_rebased_pull_request() {
+    use base64::Engine;
+    let env = Env::new();
+    let ctx = env.at("repo");
+    change(&env, "repo", "a.txt", "stamped\n");
+    ok(&ctx, &["stamp"]);
+    let note = env.note("repo");
+    // The note of the key: the second entry besides the one of the commit.
+    let stamped = env.git("repo", &["rev-parse", "HEAD"]);
+    let list = env.git("repo", &["notes", "--ref=meta", "list"]);
+    let key = list
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .map(|(_, object)| object)
+        .find(|object| *object != stamped)
+        .unwrap()
+        .to_string();
+    // The pull request shows the commit after a rebase, under a new id.
+    let rebased = "1".repeat(40);
+    let patch = env.git("repo", &["format-patch", "-1", "--stdout", "HEAD"]);
+    std::fs::write(env.path("patch.txt"), patch).unwrap();
+    std::fs::write(
+        env.path("tree.json"),
+        format!(
+            r#"{{"tree":[{{"type":"blob","path":"{}/{}","sha":"blob1"}}]}}"#,
+            &key[..2],
+            &key[2..]
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        env.path("blob.txt"),
+        base64::engine::general_purpose::STANDARD.encode(&note),
+    )
+    .unwrap();
+    let dir = env.path("");
+    let gh = fake_gh(
+        &dir,
+        &format!(
+            r#"case "$*" in
+  "pr view 5 -R o/r --json commits --jq .commits[].oid") echo {rebased} ;;
+  "api repos/o/r/git/ref/notes/meta --jq .object.sha") echo notescommit ;;
+  "api repos/o/r/git/commits/notescommit --jq .tree.sha") echo treesha ;;
+  "api repos/o/r/git/trees/treesha?recursive=1") cat {dir}/tree.json ;;
+  "api -H Accept: application/vnd.github.patch repos/o/r/commits/{rebased}") cat {dir}/patch.txt ;;
+  "api repos/o/r/git/blobs/blob1 --jq .content") cat {dir}/blob.txt ;;
+  *) exit 1 ;;
+esac"#,
+            dir = dir.display()
+        ),
+    );
+    let pr_ctx = Ctx { gh, ..ctx };
+    let out = ok(&pr_ctx, &["show", "o/r#5"]);
+    assert_eq!(json_of(&out)["commit"], stamped.as_str());
+}
+
+#[test]
+fn logs_failures() {
+    let env = Env::new();
+    let ctx = env.at("repo");
+    ok(&ctx, &["stamp"]);
+    env.git("repo", &["remote", "add", "origin", "../gone.git"]);
+    let err = fails(&ctx, &["pre-push", "origin"]);
+    assert!(err.contains("pushing the notes failed: "), "{err}");
+    let log = std::fs::read_to_string(env.ctx.home.join("log")).unwrap();
+    assert!(
+        log.contains("pre-push origin: pushing the notes failed"),
+        "{log}"
+    );
+}

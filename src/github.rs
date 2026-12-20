@@ -3,7 +3,7 @@
 use base64::Engine;
 use serde_json::Value;
 
-use crate::{Ctx, Result};
+use crate::{Ctx, Result, content};
 
 /// A pull request given as `https://github.com/owner/repo/pull/12` or
 /// `owner/repo#12`: the repository and the number.
@@ -83,9 +83,23 @@ pub fn pr_notes(
         })
         .collect();
 
+    // By commit id, else by the changes, which a rebase keeps.
+    let find = |id: &str| blobs.iter().find(|(path, _)| path == id);
+    let by_content = |commit: &str| {
+        let patch = ctx.run(
+            &ctx.gh,
+            &[
+                "api",
+                "-H",
+                "Accept: application/vnd.github.patch",
+                &format!("repos/{repo}/commits/{commit}"),
+            ],
+        )?;
+        find(&content::key_of_patch(ctx, &patch, false)?)
+    };
     let mut notes = Vec::new();
     for commit in commits.lines() {
-        let note = match blobs.iter().find(|(path, _)| path == commit) {
+        let note = match find(commit).or_else(|| by_content(commit)) {
             Some((_, sha)) => {
                 let content = gh(
                     ctx,
