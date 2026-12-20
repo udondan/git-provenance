@@ -20,7 +20,7 @@ pub const RECORDED_ENV: &[&str] = &[
 /// The names of the parent processes, nearest first; no arguments.
 pub fn process_chain(ctx: &Ctx) -> Vec<String> {
     let mut chain = Vec::new();
-    let mut pid = std::process::id().to_string();
+    let mut pid = std::os::unix::process::parent_id().to_string();
     for _ in 0..10 {
         let Some(line) = ctx.run("ps", &["-o", "ppid=,comm=", "-p", &pid]) else {
             break;
