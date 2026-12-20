@@ -190,29 +190,40 @@ pub fn show(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
     }
 
     let commit = ctx.git(&["rev-parse", target]).ok_or("unknown revision")?;
-    // By commit id, else by the changes, which a rebase keeps.
-    let key = content::key_of_commit(ctx, &commit, false);
-    // From the list of the notes: the blob of the key may not exist here.
-    let lookup = |notes_ref: &str| {
+    // The note of `id` in `notes_ref`, read from the list of the notes: the
+    // blob of a patch key may not exist here.
+    let find = |notes_ref: &str, id: &str| {
         let list = ctx.git(&["notes", &format!("--ref={notes_ref}"), "list"])?;
-        let note_of = |id: &str| {
-            list.lines()
-                .find_map(|l| l.split_once(' ').filter(|(_, o)| *o == id).map(|(n, _)| n))
-        };
-        let (blob, label) = note_of(&commit)
-            .map(|blob| (blob, ""))
-            .or_else(|| Some((note_of(key.as_deref()?)?, content::MATCHED)))?;
-        Some((ctx.git(&["cat-file", "-p", blob])?, label))
+        let blob = list
+            .lines()
+            .find_map(|l| l.split_once(' ').filter(|(_, o)| *o == id).map(|(n, _)| n))?;
+        ctx.git(&["cat-file", "-p", blob])
     };
-    let note = lookup(name).or_else(|| {
-        // Not here yet: the stamp may be on the remote only.
-        ctx.git(&[
-            "fetch",
-            "-q",
-            "origin",
-            &format!("+refs/notes/{name}:refs/notes/{name}-remote"),
-        ])?;
-        lookup(&format!("{name}-remote"))
+    let remote = format!("{name}-remote");
+    let note = find(name, &commit).map(|note| (note, "")).or_else(|| {
+        // The stamp of the commit itself may be on the remote only; it wins
+        // over one found by the changes, which a rebase keeps.
+        let fetched = ctx
+            .git(&[
+                "fetch",
+                "-q",
+                "origin",
+                &format!("+refs/notes/{name}:refs/notes/{remote}"),
+            ])
+            .is_some();
+        let refs = if fetched {
+            vec![name, remote.as_str()]
+        } else {
+            vec![name]
+        };
+        refs.iter()
+            .find_map(|r| find(r, &commit))
+            .map(|note| (note, ""))
+            .or_else(|| {
+                let key = content::key_of_commit(ctx, &commit, false)?;
+                let note = refs.iter().find_map(|r| find(r, &key))?;
+                Some((note, content::MATCHED))
+            })
     });
     let (note, label) = note.ok_or_else(|| format!("{commit}: no stamp"))?;
     print_note(&config, &identity, &format!("{commit}{label}"), &note, out)

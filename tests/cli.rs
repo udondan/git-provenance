@@ -639,3 +639,28 @@ fn files_kept_stamps_under_the_new_changes() {
         );
     }
 }
+
+#[test]
+fn prefers_the_stamp_of_the_commit_on_the_remote() {
+    let env = Env::new();
+    let ctx = env.at("repo");
+    env.git_in(env.path(""), &["init", "-q", "--bare", "remote.git"]);
+    env.git("repo", &["remote", "add", "origin", "../remote.git"]);
+    change(&env, "repo", "a.txt", "base\n");
+    change(&env, "repo", "a.txt", "picked\n");
+    ok(&ctx, &["stamp"]);
+    let stamped = env.git("repo", &["rev-parse", "HEAD"]);
+    env.git("repo", &["push", "-q", "origin", "main"]);
+    ok(&ctx, &["pre-push", "origin"]);
+
+    // A clone stamps a cherry-pick with the same changes, locally only.
+    env.git_in(env.path(""), &["clone", "-q", "remote.git", "other"]);
+    let other = env.at("other");
+    env.git("other", &["checkout", "-q", "-b", "pick", "HEAD~1"]);
+    env.git("other", &["cherry-pick", "-x", &stamped]);
+    ok(&other, &["stamp"]);
+
+    let out = ok(&other, &["show", &stamped]);
+    assert!(out.starts_with(&format!("{stamped}\n")), "{out}");
+    assert_eq!(json_of(&out)["commit"], stamped.as_str());
+}
