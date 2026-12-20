@@ -1,0 +1,182 @@
+//! The subcommands.
+
+use std::io::{Read, Write};
+
+use age::x25519::Identity;
+
+use crate::config::Config;
+use crate::{Ctx, Result, ensure, github, payload, seal};
+
+/// `keygen [host-label]`: creates the key pair and `config.json`.
+pub fn keygen(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let identity_path = ctx.home.join("identity.txt");
+    let config_path = ctx.home.join("config.json");
+    ensure(
+        !identity_path.exists() && !config_path.exists(),
+        &format!(
+            "{} is set up already, refusing to overwrite it",
+            ctx.home.display()
+        ),
+    )?;
+    std::fs::create_dir_all(&ctx.home)?;
+    let (identity, recipient) = seal::new_identity();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&identity_path)?
+        .write_all(identity.as_bytes())?;
+
+    let key: [u8; 32] = rand::random();
+    let config = Config {
+        recipient,
+        obf_key: key
+            .iter()
+            .fold(String::new(), |hex, b| hex + &format!("{b:02x}")),
+        host_label: args.first().cloned(),
+        notes_ref: None,
+    };
+    // obf_key is meant to stay private too.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&config_path)?
+        .write_all((serde_json::to_string_pretty(&config)? + "\n").as_bytes())?;
+    writeln!(out, "created {}", identity_path.display())?;
+    writeln!(out, "created {}", config_path.display())?;
+    Ok(())
+}
+
+/// `stamp [rev] [--print] [--force]`: attaches a stamp to a commit, `HEAD` by
+/// default. A commit that has one already keeps it, unless `--force`: amend
+/// and rebase copy the stamp of the original commit.
+pub fn stamp(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
+    let config = Config::load(ctx)?;
+    let flag = |name: &str| args.iter().any(|a| a == name);
+    let rev = args
+        .iter()
+        .find(|a| !a.starts_with("--"))
+        .map_or("HEAD", String::as_str);
+    let stamp = seal::seal(&config, &payload::build(ctx, &config, rev))?;
+    if flag("--print") {
+        writeln!(out, "{stamp}")?;
+        return Ok(());
+    }
+    let notes_ref = format!("--ref={}", config.notes_ref());
+    if !flag("--force") && ctx.git(&["notes", &notes_ref, "show", rev]).is_some() {
+        return Ok(());
+    }
+    ctx.git(&["notes", &notes_ref, "add", "-f", "-m", &stamp, rev])
+        .ok_or("git notes add failed")?;
+    Ok(())
+}
+
+/// `pre-push <remote>`: merges the notes of the remote into the local ones
+/// and pushes them, so several machines can stamp the same repository.
+pub fn pre_push(ctx: &Ctx, args: &[String], stdin: &mut dyn Read) -> Result<()> {
+    // git passes the refs to push on stdin; they don't matter here.
+    std::io::copy(stdin, &mut std::io::sink())?;
+    let remote = args.first().ok_or("usage: pre-push <remote>")?;
+    let config = Config::load(ctx)?;
+    let name = config.notes_ref();
+    let local = format!("refs/notes/{name}");
+    if ctx.git(&["rev-parse", "-q", "--verify", &local]).is_none() {
+        return Ok(());
+    }
+    let fetched = format!("refs/notes/{name}-remote");
+    if ctx
+        .git(&["fetch", "-q", remote, &format!("+{local}:{fetched}")])
+        .is_some()
+    {
+        ctx.git(&[
+            "notes",
+            &format!("--ref={name}"),
+            "merge",
+            "-q",
+            "-s",
+            "cat_sort_uniq",
+            &fetched,
+        ]);
+        ctx.git(&["update-ref", "-d", &fetched]);
+    }
+    ctx.git(&[
+        "push",
+        "-q",
+        "--no-verify",
+        remote,
+        &format!("{local}:{local}"),
+    ])
+    .ok_or("pushing the notes failed")?;
+    Ok(())
+}
+
+/// Writes every stamp of a note: one per line, several after a merge.
+fn print_note(
+    config: &Config,
+    identity: &Identity,
+    commit: &str,
+    note: &str,
+    out: &mut dyn Write,
+) -> Result<()> {
+    for line in note.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        match seal::open(config, identity, line) {
+            Ok(value) => writeln!(out, "{commit}\n{}\n", serde_json::to_string_pretty(&value)?)?,
+            Err(e) => writeln!(out, "{commit}: cannot decode the stamp: {e}\n")?,
+        }
+    }
+    Ok(())
+}
+
+/// `show [rev|PR URL|owner/repo#N]`: decrypts the stamps of a commit, `HEAD`
+/// by default, or of every commit of a pull request.
+pub fn show(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
+    let config = Config::load(ctx)?;
+    let identity = seal::load_identity(ctx)?;
+    let name = config.notes_ref();
+    let target = args.first().map_or("HEAD", String::as_str);
+
+    if let Some((repo, number)) = github::parse_pr(target) {
+        let notes = github::pr_notes(ctx, &repo, &number, name)?;
+        ensure(
+            notes.iter().any(|(_, note)| note.is_some()),
+            "no stamps in this pull request",
+        )?;
+        for (commit, note) in notes {
+            match note {
+                Some(note) => print_note(&config, &identity, &commit, &note, out)?,
+                None => writeln!(out, "{commit}: no stamp\n")?,
+            }
+        }
+        return Ok(());
+    }
+
+    let commit = ctx.git(&["rev-parse", target]).ok_or("unknown revision")?;
+    let note = ctx
+        .git(&["notes", &format!("--ref={name}"), "show", &commit])
+        .or_else(|| {
+            // Not here yet: the stamp may be on the remote only.
+            ctx.git(&[
+                "fetch",
+                "-q",
+                "origin",
+                &format!("+refs/notes/{name}:refs/notes/{name}-remote"),
+            ])?;
+            ctx.git(&["notes", &format!("--ref={name}-remote"), "show", &commit])
+        });
+    let note = note.ok_or_else(|| format!("{commit}: no stamp"))?;
+    print_note(&config, &identity, &commit, &note, out)
+}
+
+/// `decode [stamp]`: decrypts a raw stamp from the argument or stdin.
+pub fn decode(ctx: &Ctx, args: &[String], stdin: &mut dyn Read, out: &mut dyn Write) -> Result<()> {
+    let config = Config::load(ctx)?;
+    let identity = seal::load_identity(ctx)?;
+    let mut stamp = args.first().cloned().unwrap_or_default();
+    if stamp.is_empty() {
+        stdin.read_to_string(&mut stamp)?;
+    }
+    print_note(&config, &identity, "stamp", &stamp, out)
+}

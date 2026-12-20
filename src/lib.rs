@@ -1,0 +1,125 @@
+//! Hidden, encrypted provenance stamps for git commits.
+//!
+//! A stamp records where a commit was made: machine, path, worktree, branch,
+//! the AI agent session or automation, and the parent processes. It is
+//! encrypted with age to a public key and stored as a git note, which GitHub
+//! does not display. Only the holder of the private key can read it.
+
+mod commands;
+mod config;
+mod github;
+pub mod obf;
+mod payload;
+mod seal;
+
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+pub type Error = Box<dyn std::error::Error>;
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Everything a command reads from its surroundings, so tests can set it.
+#[derive(Debug, Clone)]
+pub struct Ctx {
+    /// Directory of `config.json` and `identity.txt`.
+    pub home: PathBuf,
+    /// Working directory of the git commands.
+    pub cwd: PathBuf,
+    /// Environment variables, of this program and of the programs it runs.
+    pub env: BTreeMap<String, String>,
+    /// The GitHub CLI.
+    pub gh: String,
+}
+
+impl Ctx {
+    /// The context of the running process.
+    pub fn from_process() -> Self {
+        let env: BTreeMap<String, String> = std::env::vars().collect();
+        let home = env.get("GIT_PROVENANCE_HOME").map_or_else(
+            || {
+                PathBuf::from(env.get("HOME").map_or(".", String::as_str))
+                    .join(".config/git-provenance")
+            },
+            PathBuf::from,
+        );
+        Ctx {
+            home,
+            cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            env,
+            gh: "gh".into(),
+        }
+    }
+
+    pub(crate) fn var(&self, key: &str) -> Option<&str> {
+        self.env.get(key).map(String::as_str)
+    }
+
+    /// Runs a program in the working directory; its trimmed stdout on success.
+    pub(crate) fn run(&self, program: &str, args: &[&str]) -> Option<String> {
+        let out = Command::new(program)
+            .args(args)
+            .current_dir(&self.cwd)
+            .env_clear()
+            .envs(&self.env)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    pub(crate) fn git(&self, args: &[&str]) -> Option<String> {
+        self.run("git", args)
+    }
+}
+
+/// Fails with `message` unless `condition` holds.
+pub(crate) fn ensure(condition: bool, message: &str) -> Result<()> {
+    if condition {
+        Ok(())
+    } else {
+        Err(message.into())
+    }
+}
+
+pub const USAGE: &str = "git-provenance <command>
+
+  keygen [host-label]               create key pair and config (once, on the reading machine)
+  stamp [rev] [--print] [--force]   attach an encrypted stamp as git note (post-commit hook)
+  pre-push <remote>                 merge and push the notes ref (pre-push hook)
+  show [rev|PR URL|owner/repo#N]    decrypt the stamps of a commit or pull request
+  decode [stamp]                    decrypt a raw stamp, from the argument or stdin";
+
+/// Runs the command line `args` (without the program name) and returns the
+/// exit code: 0 on success, 1 on an error, 2 on wrong usage.
+pub fn run(
+    ctx: &Ctx,
+    args: &[String],
+    stdin: &mut dyn Read,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let rest = args.get(1..).unwrap_or_default();
+    let result = match args.first().map(String::as_str) {
+        Some("keygen") => commands::keygen(ctx, rest, out),
+        Some("stamp") => commands::stamp(ctx, rest, out),
+        Some("pre-push") => commands::pre_push(ctx, rest, stdin),
+        Some("show") => commands::show(ctx, rest, out),
+        Some("decode") => commands::decode(ctx, rest, stdin, out),
+        _ => {
+            let _ = writeln!(err, "{USAGE}");
+            return 2;
+        }
+    };
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            let _ = writeln!(err, "git-provenance: {e}");
+            1
+        }
+    }
+}
