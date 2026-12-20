@@ -483,7 +483,12 @@ fn finds_stamps_after_a_rebase() {
     env.git("repo", &["rebase", "-q", "main"]);
     let after = env.git("repo", &["rev-parse", "HEAD"]);
     assert_ne!(before, after);
-    assert_eq!(json_of(&ok(&ctx, &["show"]))["commit"], before.as_str());
+    let out = ok(&ctx, &["show"]);
+    assert!(
+        out.starts_with(&format!("{after} (matched by patch id)\n")),
+        "{out}"
+    );
+    assert_eq!(json_of(&out)["commit"], before.as_str());
 
     // Another clone, which has neither the notes nor the blob of the key.
     env.git("repo", &["push", "-q", "origin", "main", "feature"]);
@@ -493,7 +498,9 @@ fn finds_stamps_after_a_rebase() {
         &["clone", "-q", "-b", "feature", "remote.git", "other"],
     );
     let other = env.at("other");
-    assert_eq!(json_of(&ok(&other, &["show"]))["commit"], before.as_str());
+    let out = ok(&other, &["show"]);
+    assert!(out.contains("(matched by patch id)"), "{out}");
+    assert_eq!(json_of(&out)["commit"], before.as_str());
 }
 
 #[test]
@@ -553,6 +560,10 @@ esac"#,
     );
     let pr_ctx = Ctx { gh, ..ctx };
     let out = ok(&pr_ctx, &["show", "o/r#5"]);
+    assert!(
+        out.starts_with(&format!("{rebased} (matched by patch id)\n")),
+        "{out}"
+    );
     assert_eq!(json_of(&out)["commit"], stamped.as_str());
 }
 

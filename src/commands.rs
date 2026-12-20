@@ -199,8 +199,10 @@ pub fn show(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
             list.lines()
                 .find_map(|l| l.split_once(' ').filter(|(_, o)| *o == id).map(|(n, _)| n))
         };
-        let blob = note_of(&commit).or_else(|| note_of(key.as_deref()?))?;
-        ctx.git(&["cat-file", "-p", blob])
+        let (blob, label) = note_of(&commit)
+            .map(|blob| (blob, ""))
+            .or_else(|| Some((note_of(key.as_deref()?)?, content::MATCHED)))?;
+        Some((ctx.git(&["cat-file", "-p", blob])?, label))
     };
     let note = lookup(name).or_else(|| {
         // Not here yet: the stamp may be on the remote only.
@@ -212,8 +214,8 @@ pub fn show(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
         ])?;
         lookup(&format!("{name}-remote"))
     });
-    let note = note.ok_or_else(|| format!("{commit}: no stamp"))?;
-    print_note(&config, &identity, &commit, &note, out)
+    let (note, label) = note.ok_or_else(|| format!("{commit}: no stamp"))?;
+    print_note(&config, &identity, &format!("{commit}{label}"), &note, out)
 }
 
 /// `decode [stamp]`: decrypts a raw stamp from the argument or stdin.

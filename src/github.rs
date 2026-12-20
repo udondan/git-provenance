@@ -99,7 +99,11 @@ pub fn pr_notes(
     };
     let mut notes = Vec::new();
     for commit in commits.lines() {
-        let note = match find(commit).or_else(|| by_content(commit)) {
+        let found = find(commit)
+            .map(|blob| (blob, ""))
+            .or_else(|| Some((by_content(commit)?, content::MATCHED)));
+        let label = found.map_or("", |(_, label)| label);
+        let note = match found.map(|(blob, _)| blob) {
             Some((_, sha)) => {
                 let content = gh(
                     ctx,
@@ -117,7 +121,7 @@ pub fn pr_notes(
             }
             None => None,
         };
-        notes.push((commit.to_string(), note));
+        notes.push((format!("{commit}{label}"), note));
     }
     Ok(notes)
 }

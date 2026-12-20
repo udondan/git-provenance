@@ -9,6 +9,10 @@
 
 use crate::Ctx;
 
+/// Follows the commit id of a stamp found by its changes: the stamp may be of
+/// another commit with the same changes, whose id the stamp holds.
+pub const MATCHED: &str = " (matched by patch id)";
+
 /// The id of the blob that stands for the changes of `patch`, a diff as
 /// `git show` or GitHub's patch format prints it. `write` stores the blob,
 /// which `git notes add` needs.
