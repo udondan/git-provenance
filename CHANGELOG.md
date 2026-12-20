@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/udondan/git-provenance/compare/v0.2.0...v0.2.1) (2026-12-20)
+
+
+### Features
+
+* find stamps after a rebase and log failures ([#20](https://github.com/udondan/git-provenance/issues/20)) ([f331e45](https://github.com/udondan/git-provenance/commit/f331e4541f5d54945086d4797ba9dc5adf3c1bc8))
+
 ## [0.2.0](https://github.com/udondan/git-provenance/compare/v0.1.0...v0.2.0) (2026-12-20)
 
 
