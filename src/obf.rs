@@ -21,7 +21,7 @@
 use chacha20::ChaCha20;
 use chacha20::cipher::{KeyIvInit, StreamCipher};
 use hkdf::Hkdf;
-use rand::RngCore;
+use rand::Rng;
 use sha2::Sha256;
 
 const STD_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -272,7 +272,7 @@ pub fn encode(master: &[u8; 32], data: &[u8]) -> String {
     }
 
     // noise
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut out = String::with_capacity(chars.len() * 5 / 4);
     let (mut cnt, mut j) = (0usize, 0usize);
     for c in chars {
@@ -415,5 +415,20 @@ mod error_tests {
         );
         assert_eq!(decode(&key, "A").unwrap_err(), "truncated stamp");
         assert_eq!(decode(&key, "").unwrap_err(), "stamp too short");
+    }
+}
+
+#[cfg(test)]
+mod compatibility_tests {
+    use super::*;
+
+    /// A stamp layer written by version 0.1.0. Updates of the crypto crates
+    /// must still read it, or existing stamps become unreadable.
+    const VECTOR_0_1_0: &str = "7Y6gtIJiVnJlOQV6P3C91v8cEWsLi-VYHRQMhcvJMyuqEc-XYAQ4_2KW8p-yjOU-qeLAKCvuh37c1ZjiCDmibtwhQqVGDQq4WzUpDmI3AWjDP7Q2Qm1iF10qyEglvku21lpPV4-o5qaNOqnPua3tkDB9QDEv9KEpCikUZwIQoD_9yiOFBd852ZtmdDt_us75FUmTCuA9UtRXWId8-NP_4Q4z5Ric0OvyYCXpuAcOcLMain7yISLio45kfSprLDUKe3juS2VUI2FcFyEy8zLUuyFCgz7n3tJtigVPL7F8lu4By13PIqD6oxl2r1HVG1LlUiwGTDSfZbpqArb6YFB5v";
+
+    #[test]
+    fn reads_stamps_of_0_1_0() {
+        let data: Vec<u8> = (0u8..=200).collect();
+        assert_eq!(decode(&[0x5a; 32], VECTOR_0_1_0).unwrap(), data);
     }
 }

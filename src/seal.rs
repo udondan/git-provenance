@@ -1,10 +1,15 @@
 //! Encryption of a stamp: JSON, deflate, random padding, age, obfuscation.
+//!
+//! age marks its classic X25519 keys as deprecated in favour of post-quantum
+//! ones. Existing installations and their stamps use X25519 keys, so they
+//! stay supported here.
+#![allow(deprecated)]
 
 use std::io::{Read, Write};
 
 use age::secrecy::ExposeSecret;
 use age::x25519::{Identity, Recipient};
-use rand::RngCore;
+use rand::Rng;
 use serde_json::Value;
 
 use crate::config::Config;
@@ -59,7 +64,7 @@ pub fn seal(config: &Config, payload: &Value) -> Result<String> {
     let mut plain = length.to_be_bytes().to_vec();
     plain.extend_from_slice(&deflated);
     let mut pad = vec![0u8; plain.len().div_ceil(PAD_BLOCK) * PAD_BLOCK - plain.len()];
-    rand::thread_rng().fill_bytes(&mut pad);
+    rand::rng().fill_bytes(&mut pad);
     plain.extend_from_slice(&pad);
 
     let recipient = parse_recipient(&config.recipient)?;
