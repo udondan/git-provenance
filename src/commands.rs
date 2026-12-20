@@ -2,7 +2,7 @@
 
 use std::io::{Read, Write};
 
-use age::x25519::Identity;
+use age::pq::Identity;
 
 use crate::config::Config;
 use crate::{Ctx, Result, ensure, github, payload, seal};
