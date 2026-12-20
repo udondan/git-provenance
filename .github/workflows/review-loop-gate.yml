@@ -42,7 +42,7 @@ jobs:
       checks: read
       statuses: write
     steps:
-      - uses: udondan/review-loop@v0
+      - uses: udondan/review-loop@ca181f2c4c3caa1a76384219e1d4e409e2ba2d19 # v0
         with:
           # The bots come from .github/review-loop.toml and the labels of
           # the pull request.
