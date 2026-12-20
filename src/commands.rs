@@ -52,7 +52,8 @@ pub fn keygen(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
 
 /// `stamp [rev] [--print] [--force]`: attaches a stamp to a commit, `HEAD` by
 /// default. A commit that has one already keeps it, unless `--force`: amend
-/// and rebase copy the stamp of the original commit.
+/// and rebase copy the stamp of the original commit. Either way the stamp is
+/// also filed under the patch id of the commit.
 pub fn stamp(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
     let config = Config::load(ctx)?;
     let flag = |name: &str| args.iter().any(|a| a == name);
@@ -66,30 +67,38 @@ pub fn stamp(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
         return Ok(());
     }
     let notes_ref = format!("--ref={}", config.notes_ref());
-    if !flag("--force") && ctx.git(&["notes", &notes_ref, "show", rev]).is_some() {
-        return Ok(());
-    }
-    ctx.git(&["notes", &notes_ref, "add", "-f", "-m", &stamp, rev])
-        .ok_or("git notes add failed")?;
-    // The same stamp under the patch id, which a rebase keeps. Commits with
-    // the same changes, such as cherry-picks, share the key: keep them all.
+    // An amended or rebased commit got the note of the original: keep it.
+    let kept = ctx
+        .git(&["notes", &notes_ref, "show", rev])
+        .filter(|_| !flag("--force"));
+    let stamp = if let Some(note) = kept {
+        note
+    } else {
+        ctx.git(&["notes", &notes_ref, "add", "-f", "-m", &stamp, rev])
+            .ok_or("git notes add failed")?;
+        stamp
+    };
+    // The same stamp under the patch id, which a rebase keeps; an amend may
+    // have changed it. Commits with the same changes, such as cherry-picks,
+    // share the key: keep every stamp.
     if let Some(key) = content::key_of_commit(ctx, rev, true) {
         let existing = ctx
             .git(&["notes", &notes_ref, "show", &key])
             .unwrap_or_default();
-        let mut stamps: Vec<&str> = existing.lines().filter(|l| !l.trim().is_empty()).collect();
-        stamps.retain(|l| *l != stamp);
-        stamps.push(&stamp);
+        let mut seen = std::collections::BTreeSet::new();
+        let stamps: Vec<&str> = existing
+            .lines()
+            .chain(stamp.lines())
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && seen.insert(*line))
+            .collect();
         ctx.git(&[
             "notes",
             &notes_ref,
             "add",
             "-f",
             "-m",
-            &stamps.join(
-                "
-",
-            ),
+            &stamps.join("\n"),
             &key,
         ])
         .ok_or("git notes add failed")?;

@@ -587,3 +587,33 @@ fn keeps_every_stamp_of_the_same_changes() {
     // The commit itself has the new stamp only.
     assert_eq!(env.note("repo").lines().count(), 1);
 }
+
+#[test]
+fn files_kept_stamps_under_the_new_changes() {
+    let env = Env::new();
+    let ctx = env.at("repo");
+    env.git("repo", &["config", "notes.rewriteRef", "refs/notes/meta"]);
+    change(&env, "repo", "a.txt", "first\n");
+    ok(&ctx, &["stamp"]);
+    let stamp = env.note("repo");
+    // The amend copies the note, and changes the patch id.
+    std::fs::write(env.path("repo").join("a.txt"), "amended\n").unwrap();
+    env.git("repo", &["commit", "-q", "-a", "--amend", "--no-edit"]);
+    ok(&ctx, &["stamp"]);
+    assert_eq!(env.note("repo"), stamp);
+    let list = env.git("repo", &["notes", "--ref=meta", "list"]);
+    let keys: Vec<&str> = list
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .map(|(_, object)| object)
+        .filter(|object| env.git("repo", &["cat-file", "-t", object]) == "blob")
+        .collect();
+    // Keys of both diffs, each with the stamp of the first commit.
+    assert_eq!(keys.len(), 2, "{list}");
+    for key in keys {
+        assert_eq!(
+            env.git("repo", &["notes", "--ref=meta", "show", key]),
+            stamp
+        );
+    }
+}
