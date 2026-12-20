@@ -13,7 +13,8 @@
 //!     per chunk, in an order from the key: reverse / XOR with own keystream
 //!       (own key per chunk and round) / rotate bits
 //!     shuffle chunk order
-//!   insert masked salt at a key-derived relative position
+//!   insert the masked salt, of a key-derived length, at a key-derived
+//!   relative position
 //!   base64 with a key-derived alphabet
 //!   insert noise characters at key-derived gaps
 
@@ -24,7 +25,6 @@ use rand::RngCore;
 use sha2::Sha256;
 
 const STD_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-const SALT_LEN: usize = 8;
 
 struct Stream(ChaCha20);
 
@@ -75,7 +75,7 @@ struct Profile {
     alphabet: [u8; 64],
     reverse: [u8; 256],
     noise_gaps: Vec<usize>,
-    salt_mask: [u8; SALT_LEN],
+    salt_mask: Vec<u8>,
     salt_pos: u8, // relative position of the salt, in 1/256 of the length
     rounds: usize,
     ops: Vec<Op>, // order of per-chunk steps
@@ -108,8 +108,9 @@ impl Profile {
         let chunk_min = s.range(8, 24);
         let chunk_max = chunk_min + s.range(8, 40);
         let salt_pos = s.u8();
+        let salt_len = s.range(6, 16);
 
-        let mut salt_mask = [0u8; SALT_LEN];
+        let mut salt_mask = vec![0u8; salt_len];
         Stream::new(derive(&hk, b"salt-mask")).xor(&mut salt_mask);
 
         Profile {
@@ -243,7 +244,7 @@ fn unscramble_round(
 
 pub fn encode(master: &[u8; 32], data: &[u8]) -> String {
     let p = Profile::new(master);
-    let mut salt = [0u8; SALT_LEN];
+    let mut salt = vec![0u8; p.salt_mask.len()];
     rand::thread_rng().fill_bytes(&mut salt);
 
     let mut body = data.to_vec();
@@ -321,19 +322,20 @@ pub fn decode(master: &[u8; 32], text: &str) -> Result<Vec<u8>, String> {
             bytes.push(((n >> (16 - 8 * k)) & 0xff) as u8);
         }
     }
-    if bytes.len() <= SALT_LEN {
+    let salt_len = p.salt_mask.len();
+    if bytes.len() <= salt_len {
         return Err("stamp too short".into());
     }
 
-    let body_len = bytes.len() - SALT_LEN;
+    let body_len = bytes.len() - salt_len;
     let at = p.salt_offset(body_len);
-    let salt: Vec<u8> = bytes[at..at + SALT_LEN]
+    let salt: Vec<u8> = bytes[at..at + salt_len]
         .iter()
         .zip(p.salt_mask.iter())
         .map(|(a, b)| a ^ b)
         .collect();
     let mut body = bytes[..at].to_vec();
-    body.extend_from_slice(&bytes[at + SALT_LEN..]);
+    body.extend_from_slice(&bytes[at + salt_len..]);
 
     for round in (0..p.rounds).rev() {
         body = unscramble_round(&p, master, &salt, round, &body);
@@ -376,6 +378,7 @@ mod tests {
                     p.chunk_min,
                     p.chunk_max,
                     p.noise_gaps.len(),
+                    p.salt_mask.len(),
                 )
             })
             .collect();
