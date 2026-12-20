@@ -299,6 +299,21 @@ fn pushes_and_merges_notes() {
     env.git("repo", &["push", "-q", "origin", "main"]);
     let ctx = env.at("repo");
 
+    // A token in the URL of the remote stays out of the stamp.
+    env.git(
+        "repo",
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://x:token123@example.com/o/r.git",
+        ],
+    );
+    let printed = ok(&ctx, &["stamp", "--print"]);
+    let remote = json_of(&ok(&ctx, &["decode", printed.trim()]))["remote"].clone();
+    assert_eq!(remote, "https://example.com/o/r.git");
+    env.git("repo", &["remote", "set-url", "origin", "../remote.git"]);
+
     // Nothing to push yet.
     ok(&ctx, &["pre-push", "origin"]);
     assert!(fails(&ctx, &["pre-push"]).contains("usage"));

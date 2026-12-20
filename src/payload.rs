@@ -47,6 +47,18 @@ const PLATFORM_LABEL: Option<&str> = if cfg!(target_os = "macos") {
     None
 };
 
+/// The URL without `user:password@`: remotes of CI checkouts carry tokens there.
+pub fn without_credentials(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let rest = rest
+        .split_once('@')
+        .filter(|(userinfo, _)| !userinfo.contains('/'))
+        .map_or(rest, |(_, host)| host);
+    format!("{scheme}://{rest}")
+}
+
 /// The stamp of `rev` in the repository of the working directory.
 pub fn build(ctx: &Ctx, config: &Config, rev: &str) -> Value {
     let hostname = ctx.run("hostname", &[]);
@@ -79,7 +91,11 @@ pub fn build(ctx: &Ctx, config: &Config, rev: &str) -> Value {
     );
     p.insert(
         "remote".into(),
-        json!(ctx.git(&["remote", "get-url", "origin"])),
+        json!(
+            ctx.git(&["remote", "get-url", "origin"])
+                .as_deref()
+                .map(without_credentials)
+        ),
     );
 
     let mut env: Map<String, Value> = RECORDED_ENV
@@ -117,6 +133,22 @@ mod tests {
             gh: "gh".into(),
         };
         assert_eq!(process_chain(&ctx), Vec::<String>::new());
+    }
+
+    #[test]
+    fn strips_credentials_from_remotes() {
+        for (url, expected) in [
+            (
+                "https://x-access-token:ghs_secret@github.com/o/r.git",
+                "https://github.com/o/r.git",
+            ),
+            ("https://user@host/o/r", "https://host/o/r"),
+            ("https://github.com/o/r.git", "https://github.com/o/r.git"),
+            ("https://host/path/with@sign", "https://host/path/with@sign"),
+            ("git@github.com:o/r.git", "git@github.com:o/r.git"),
+        ] {
+            assert_eq!(without_credentials(url), expected);
+        }
     }
 
     #[test]
