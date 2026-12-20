@@ -156,6 +156,34 @@ A rebase that `notes.rewriteRef` does not see, such as *Update branch* on GitHub
 
 Note that a global `core.hooksPath` hides the hooks in `.git/hooks` of each repository; call them from your global hooks if you need them. Repositories that set their own `core.hooksPath` (husky, lefthook) don't run the global hooks at all.
 
+### Claude Code in the cloud
+
+Cloud sessions of [Claude Code](https://claude.ai/code) start on a fresh machine, so the binary, the hooks and the configuration come from the [cloud environment](https://code.claude.com/docs/en/cloud-environments). On your own machine Claude Code needs no extra setup: its commits run the hooks from step 3.
+
+1. On [claude.ai/code](https://claude.ai/code), open the environment selector below the message box. Select **New environment**, or the settings icon next to an existing one.
+2. Paste the content of [`claude-code-cloud-setup.sh`](https://github.com/udondan/git-provenance/blob/main/scripts/claude-code-cloud-setup.sh) into **Setup script**. It installs the newest release and global hooks that also run the hooks of the repository.
+3. Add these lines to **Environment variables**, with `recipient` and `obf_key` from the `config.json` of the machine that reads the stamps:
+
+   ```sh
+   GIT_PROVENANCE_RECIPIENT=age1pq1...
+   GIT_PROVENANCE_OBF_KEY=<64 hex chars>
+   GIT_PROVENANCE_HOST_LABEL=cloud
+   GIT_PROVENANCE_GITHUB_TOKEN=github_pat_...
+   ```
+
+4. Save, start a new session and let it push a commit to a pull request. Then check the stamp on the machine that reads stamps:
+
+   ```sh
+   git-provenance show https://github.com/owner/repo/pull/12
+   ```
+
+The token is required here: the git proxy of the cloud accepts only branches and refuses the notes with a 403. [Write the notes through the GitHub API](#write-the-notes-through-the-github-api) lists the permission it needs.
+
+- Everyone who can use the environment can read its variables, the token included. Limit the token to the repositories you need, and don't add it to a shared environment. **Network secrets** can't hold it, because git-provenance itself has to read it.
+- The default network access is enough. A custom one has to allow `github.com`, `release-assets.githubusercontent.com` and `api.github.com`.
+- The result of the setup script is cached, so a new release arrives only when the cache expires after about two days. To get it at once, change the script, for example a comment, and start a new session.
+- If the download fails, the script fails too, and the session may not start.
+
 ## Usage
 
 ```sh
