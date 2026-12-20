@@ -1071,3 +1071,23 @@ fn uses_the_api_only_with_a_token_and_github() {
     let requests = api.requests.lock().unwrap();
     assert_eq!(requests[0].2, "Bearer from-config");
 }
+
+#[test]
+fn writes_notes_to_every_push_url() {
+    let (env, ctx, api) = api_env(Box::new(|_, path, earlier| {
+        (path.contains("/ref/") && earlier == 0).then(|| (500, "{}".to_string()))
+    }));
+    env.git_in(env.path(""), &["init", "-q", "--bare", "mirror.git"]);
+    let mirror = env.path("mirror.git").display().to_string();
+    env.git(
+        "repo",
+        &["remote", "set-url", "--push", "--add", "origin", &mirror],
+    );
+    let list = ["notes", "--ref=meta", "list"];
+    // The mirror gets the notes although GitHub fails.
+    assert!(fails(&ctx, &["pre-push", "origin"]).contains("HTTP 500"));
+    assert_eq!(env.git("mirror.git", &list), env.git("repo", &list));
+    ok(&ctx, &["pre-push", "origin"]);
+    assert_eq!(env.git("remote.git", &list), env.git("repo", &list));
+    assert_eq!(api.count("GET"), 2);
+}

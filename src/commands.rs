@@ -121,17 +121,36 @@ pub fn pre_push(ctx: &Ctx, args: &[String], stdin: &mut dyn Read) -> Result<()> 
     if ctx.git(&["rev-parse", "-q", "--verify", &local]).is_none() {
         return Ok(());
     }
-    if let Some(token) = config.github_token() {
-        // A remote that is given as a URL has no name to look up.
-        let url = ctx
-            .git(&["remote", "get-url", "--push", remote])
-            .unwrap_or_else(|| remote.clone());
-        if let Some(repo) = github::parse_remote(&url) {
-            github::push_notes(ctx, token, &repo, name)
-                .map_err(|e| format!("writing the notes through the GitHub API failed: {e}"))?;
-            return Ok(());
-        }
+    let Some(token) = config.github_token() else {
+        return push_with_git(ctx, remote, name);
+    };
+    // A remote can have several push URLs. One that is given as a URL has no
+    // name to look up.
+    let urls = ctx
+        .git(&["remote", "get-url", "--push", "--all", remote])
+        .unwrap_or_else(|| remote.clone());
+    if urls.lines().all(|url| github::parse_remote(url).is_none()) {
+        return push_with_git(ctx, remote, name);
     }
+    // Every URL gets its turn, also when another one fails.
+    let errors: Vec<String> = urls
+        .lines()
+        .filter_map(|url| {
+            let result = match github::parse_remote(url) {
+                Some(repo) => github::push_notes(ctx, token, &repo, name)
+                    .map_err(|e| format!("writing the notes through the GitHub API failed: {e}")),
+                None => push_with_git(ctx, url, name).map_err(|e| e.to_string()),
+            };
+            result.err()
+        })
+        .collect();
+    ensure(errors.is_empty(), &errors.join("; "))
+}
+
+/// Merges the notes of `remote`, a name or URL, into the local ones and
+/// pushes them with git.
+fn push_with_git(ctx: &Ctx, remote: &str, name: &str) -> Result<()> {
+    let local = format!("refs/notes/{name}");
     let fetched = format!("refs/notes/{name}-remote");
     if ctx
         .git(&["fetch", "-q", remote, &format!("+{local}:{fetched}")])
