@@ -12,7 +12,7 @@ categories = ["command-line-utilities", "development-tools"]
 include = ["/src", "/LICENSE", "/README.md"]
 
 [dependencies]
-age = "=0.11.5"
+age = "=0.13.0"
 base64 = "=0.23.1"
 chacha20 = "=0.9.1"
 flate2 = "=1.1.11"
