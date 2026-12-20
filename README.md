@@ -85,9 +85,9 @@ Copy `config.json` (not `identity.txt`) to `~/.config/git-provenance/config.json
 Where no config file is possible, for example in a cloud sandbox, use environment variables instead:
 
 ```sh
-GIT_PROVENANCE_RECIPIENT=age1...
-GIT_PROVENANCE_OBF_KEY=<64 hex chars>
-GIT_PROVENANCE_HOST_LABEL=cloud
+export GIT_PROVENANCE_RECIPIENT=age1...
+export GIT_PROVENANCE_OBF_KEY=<64 hex chars>
+export GIT_PROVENANCE_HOST_LABEL=cloud
 ```
 
 The config directory can be moved with `GIT_PROVENANCE_HOME`, the notes ref with `notes_ref` or `GIT_PROVENANCE_NOTES_REF` (default `meta`).
@@ -120,6 +120,12 @@ GP="$(command -v git-provenance)"
 if [ -x "$GP" ]; then
   printf '%s\n' "$REFS" | "$GP" pre-push "$1" >/dev/null 2>&1 || true
 fi
+```
+
+Make both executable:
+
+```sh
+chmod +x ~/.githooks/post-commit ~/.githooks/pre-push
 ```
 
 Both never fail, so a missing binary or config never blocks a commit or push.
