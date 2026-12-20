@@ -106,7 +106,9 @@ git config --global notes.rewriteRef refs/notes/meta   # keep stamps on amend an
 ```sh
 #!/bin/sh
 GP="$(command -v git-provenance)"
-[ -x "$GP" ] && "$GP" stamp >/dev/null 2>&1 || true
+if [ -x "$GP" ]; then
+  "$GP" stamp >/dev/null 2>&1 || true
+fi
 ```
 
 `~/.githooks/pre-push`:
@@ -115,7 +117,9 @@ GP="$(command -v git-provenance)"
 #!/bin/sh
 REFS="$(cat)"
 GP="$(command -v git-provenance)"
-[ -x "$GP" ] && { printf '%s\n' "$REFS" | "$GP" pre-push "$1" >/dev/null 2>&1 || true; }
+if [ -x "$GP" ]; then
+  printf '%s\n' "$REFS" | "$GP" pre-push "$1" >/dev/null 2>&1 || true
+fi
 ```
 
 Both never fail, so a missing binary or config never blocks a commit or push.
