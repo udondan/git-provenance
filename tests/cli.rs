@@ -447,3 +447,221 @@ fn binary_entry_point() {
     let out = run_bin(&[], &["stamp", "--print"]);
     assert!(String::from_utf8_lossy(&out.stderr).contains(".config/git-provenance/config.json"));
 }
+
+/// Commits a change of `file` in the repository `sub`.
+fn change(env: &Env, sub: &str, file: &str, text: &str) {
+    std::fs::write(env.path(sub).join(file), text).unwrap();
+    env.git(sub, &["add", file]);
+    env.git(sub, &["commit", "-q", "-m", &format!("change {file}")]);
+}
+
+#[test]
+fn finds_stamps_after_a_rebase() {
+    let env = Env::new();
+    let ctx = env.at("repo");
+    env.git_in(env.path(""), &["init", "-q", "--bare", "remote.git"]);
+    env.git("repo", &["remote", "add", "origin", "../remote.git"]);
+    env.git("repo", &["checkout", "-q", "-b", "feature"]);
+    // Settings of the stamping machine don't change the key.
+    for (key, value) in [
+        ("diff.context", "0"),
+        ("diff.renames", "false"),
+        ("diff.interHunkContext", "5"),
+        ("diff.suppressBlankEmpty", "true"),
+        ("core.quotePath", "false"),
+    ] {
+        env.git("repo", &["config", key, value]);
+    }
+    change(&env, "repo", "café.txt", "1\n2\n3\n4\n5\n");
+    change(&env, "repo", "café.txt", "1\n2\nthree\n4\n5\n");
+    ok(&ctx, &["stamp"]);
+    let before = env.git("repo", &["rev-parse", "HEAD"]);
+
+    // main moves on, the branch is rebased: a new commit id without a note.
+    env.git("repo", &["checkout", "-q", "main"]);
+    change(&env, "repo", "b.txt", "main\n");
+    env.git("repo", &["checkout", "-q", "feature"]);
+    env.git("repo", &["rebase", "-q", "main"]);
+    let after = env.git("repo", &["rev-parse", "HEAD"]);
+    assert_ne!(before, after);
+    let out = ok(&ctx, &["show"]);
+    assert!(
+        out.starts_with(&format!("{after} (matched by patch id)\n")),
+        "{out}"
+    );
+    assert_eq!(json_of(&out)["commit"], before.as_str());
+
+    // Another clone, which has neither the notes nor the blob of the key.
+    env.git("repo", &["push", "-q", "origin", "main", "feature"]);
+    ok(&ctx, &["pre-push", "origin"]);
+    env.git_in(
+        env.path(""),
+        &["clone", "-q", "-b", "feature", "remote.git", "other"],
+    );
+    let other = env.at("other");
+    let out = ok(&other, &["show"]);
+    assert!(out.contains("(matched by patch id)"), "{out}");
+    assert_eq!(json_of(&out)["commit"], before.as_str());
+}
+
+#[test]
+fn finds_stamps_of_a_rebased_pull_request() {
+    use base64::Engine;
+    let env = Env::new();
+    let ctx = env.at("repo");
+    // A binary file too: its index line is part of the patch id.
+    std::fs::write(env.path("repo").join("b.bin"), [0u8, 1, 2, 255]).unwrap();
+    env.git("repo", &["add", "b.bin"]);
+    change(&env, "repo", "a.txt", "stamped\n");
+    ok(&ctx, &["stamp"]);
+    let note = env.note("repo");
+    // The note of the key: the second entry besides the one of the commit.
+    let stamped = env.git("repo", &["rev-parse", "HEAD"]);
+    let list = env.git("repo", &["notes", "--ref=meta", "list"]);
+    let key = list
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .map(|(_, object)| object)
+        .find(|object| *object != stamped)
+        .unwrap()
+        .to_string();
+    // The pull request shows the commit after a rebase, under a new id.
+    let rebased = "1".repeat(40);
+    let patch = env.git("repo", &["format-patch", "-1", "--stdout", "HEAD"]);
+    std::fs::write(env.path("patch.txt"), patch).unwrap();
+    std::fs::write(
+        env.path("tree.json"),
+        format!(
+            r#"{{"tree":[{{"type":"blob","path":"{}/{}","sha":"blob1"}}]}}"#,
+            &key[..2],
+            &key[2..]
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        env.path("blob.txt"),
+        base64::engine::general_purpose::STANDARD.encode(&note),
+    )
+    .unwrap();
+    let dir = env.path("");
+    let gh = fake_gh(
+        &dir,
+        &format!(
+            r#"case "$*" in
+  "pr view 5 -R o/r --json commits --jq .commits[].oid") echo {rebased} ;;
+  "api repos/o/r/git/ref/notes/meta --jq .object.sha") echo notescommit ;;
+  "api repos/o/r/git/commits/notescommit --jq .tree.sha") echo treesha ;;
+  "api repos/o/r/git/trees/treesha?recursive=1") cat {dir}/tree.json ;;
+  "api -H Accept: application/vnd.github.patch repos/o/r/commits/{rebased}") cat {dir}/patch.txt ;;
+  "api repos/o/r/git/blobs/blob1 --jq .content") cat {dir}/blob.txt ;;
+  *) exit 1 ;;
+esac"#,
+            dir = dir.display()
+        ),
+    );
+    let pr_ctx = Ctx { gh, ..ctx };
+    let out = ok(&pr_ctx, &["show", "o/r#5"]);
+    assert!(
+        out.starts_with(&format!("{rebased} (matched by patch id)\n")),
+        "{out}"
+    );
+    assert_eq!(json_of(&out)["commit"], stamped.as_str());
+}
+
+#[test]
+fn logs_failures() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new();
+    let ctx = env.at("repo");
+    ok(&ctx, &["stamp"]);
+    let remote = "https://x-access-token:secret@127.0.0.1:9/gone.git?access_token=secret";
+    let err = fails(&ctx, &["pre-push", remote]);
+    assert!(err.contains("pushing the notes failed: "), "{err}");
+    assert!(!err.contains("secret"), "{err}");
+    let path = env.ctx.home.join("log");
+    let log = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        log.contains("pre-push https://127.0.0.1:9/gone.git: pushing the notes failed"),
+        "{log}"
+    );
+    assert!(!log.contains("secret"), "{log}");
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn keeps_every_stamp_of_the_same_changes() {
+    let env = Env::new();
+    let ctx = env.at("repo");
+    change(&env, "repo", "a.txt", "same\n");
+    ok(&ctx, &["stamp"]);
+    ok(&ctx, &["stamp", "--force"]);
+    let head = env.git("repo", &["rev-parse", "HEAD"]);
+    let list = env.git("repo", &["notes", "--ref=meta", "list"]);
+    let key = list
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .map(|(_, object)| object)
+        .find(|object| *object != head)
+        .unwrap()
+        .to_string();
+    let note = env.git("repo", &["notes", "--ref=meta", "show", &key]);
+    assert_eq!(note.lines().count(), 2, "{note}");
+    // The commit itself has the new stamp only.
+    assert_eq!(env.note("repo").lines().count(), 1);
+}
+
+#[test]
+fn files_kept_stamps_under_the_new_changes() {
+    let env = Env::new();
+    let ctx = env.at("repo");
+    env.git("repo", &["config", "notes.rewriteRef", "refs/notes/meta"]);
+    change(&env, "repo", "a.txt", "first\n");
+    ok(&ctx, &["stamp"]);
+    let stamp = env.note("repo");
+    // The amend copies the note, and changes the patch id.
+    std::fs::write(env.path("repo").join("a.txt"), "amended\n").unwrap();
+    env.git("repo", &["commit", "-q", "-a", "--amend", "--no-edit"]);
+    ok(&ctx, &["stamp"]);
+    assert_eq!(env.note("repo"), stamp);
+    let list = env.git("repo", &["notes", "--ref=meta", "list"]);
+    let keys: Vec<&str> = list
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .map(|(_, object)| object)
+        .filter(|object| env.git("repo", &["cat-file", "-t", object]) == "blob")
+        .collect();
+    // Keys of both diffs, each with the stamp of the first commit.
+    assert_eq!(keys.len(), 2, "{list}");
+    for key in keys {
+        assert_eq!(
+            env.git("repo", &["notes", "--ref=meta", "show", key]),
+            stamp
+        );
+    }
+}
+
+#[test]
+fn prefers_the_stamp_of_the_commit_on_the_remote() {
+    let env = Env::new();
+    let ctx = env.at("repo");
+    env.git_in(env.path(""), &["init", "-q", "--bare", "remote.git"]);
+    env.git("repo", &["remote", "add", "origin", "../remote.git"]);
+    change(&env, "repo", "a.txt", "base\n");
+    change(&env, "repo", "a.txt", "picked\n");
+    ok(&ctx, &["stamp"]);
+    let stamped = env.git("repo", &["rev-parse", "HEAD"]);
+    env.git("repo", &["push", "-q", "origin", "main"]);
+    ok(&ctx, &["pre-push", "origin"]);
+
+    // A clone stamps a cherry-pick with the same changes, locally only.
+    env.git_in(env.path(""), &["clone", "-q", "remote.git", "other"]);
+    let other = env.at("other");
+    env.git("other", &["checkout", "-q", "-b", "pick", "HEAD~1"]);
+    env.git("other", &["cherry-pick", "-x", &stamped]);
+    ok(&other, &["stamp"]);
+
+    let out = ok(&other, &["show", &stamped]);
+    assert!(out.starts_with(&format!("{stamped}\n")), "{out}");
+    assert_eq!(json_of(&out)["commit"], stamped.as_str());
+}

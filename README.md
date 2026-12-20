@@ -109,7 +109,7 @@ git config --global notes.rewriteRef refs/notes/meta   # keep stamps on amend an
 #!/bin/sh
 GP="$(command -v git-provenance)"
 if [ -x "$GP" ]; then
-  "$GP" stamp >/dev/null 2>&1 || true
+  "$GP" stamp >/dev/null || true
 fi
 ```
 
@@ -120,7 +120,7 @@ fi
 REFS="$(cat)"
 GP="$(command -v git-provenance)"
 if [ -x "$GP" ]; then
-  printf '%s\n' "$REFS" | "$GP" pre-push "$1" >/dev/null 2>&1 || true
+  printf '%s\n' "$REFS" | "$GP" pre-push "$1" >/dev/null || true
 fi
 ```
 
@@ -130,7 +130,9 @@ Make both executable:
 chmod +x ~/.githooks/post-commit ~/.githooks/pre-push
 ```
 
-Both never fail, so a missing binary or config never blocks a commit or push.
+Both never fail, so a missing binary or config never blocks a commit or push. Errors still show as a one-line warning and are appended to `log` in the config directory, for example a notes push that a proxy refused.
+
+A rebase that `notes.rewriteRef` does not see, such as *Update branch* on GitHub, gives a commit a new id. `stamp` therefore also files the stamp under the patch id of the commit, and `show` falls back to it, so a rebased commit with the same changes still shows its stamp. Commits without changes have no patch id.
 
 Note that a global `core.hooksPath` hides the hooks in `.git/hooks` of each repository; call them from your global hooks if you need them. Repositories that set their own `core.hooksPath` (husky, lefthook) don't run the global hooks at all.
 

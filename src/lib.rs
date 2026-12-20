@@ -7,6 +7,7 @@
 
 mod commands;
 mod config;
+mod content;
 mod github;
 pub mod obf;
 mod payload;
@@ -14,6 +15,7 @@ mod seal;
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -56,20 +58,40 @@ impl Ctx {
         self.env.get(key).map(String::as_str)
     }
 
-    /// Runs a program in the working directory; its trimmed stdout on success.
-    pub(crate) fn run(&self, program: &str, args: &[&str]) -> Option<String> {
+    /// Runs a program in the working directory with `input` on stdin: its
+    /// trimmed stdout on success, else its trimmed stderr.
+    pub(crate) fn exec(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &[u8],
+    ) -> std::result::Result<String, String> {
         let out = Command::new(program)
             .args(args)
             .current_dir(&self.cwd)
             .env_clear()
             .envs(&self.env)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                // A program that does not read its input closes the pipe early.
+                let _ = child.stdin.take().map(|mut stdin| stdin.write_all(input));
+                child.wait_with_output()
+            })
+            .map_err(|e| format!("{program}: {e}"))?;
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_string();
+        if out.status.success() {
+            Ok(text(&out.stdout))
+        } else {
+            Err(text(&out.stderr))
+        }
+    }
+
+    /// Runs a program in the working directory; its trimmed stdout on success.
+    pub(crate) fn run(&self, program: &str, args: &[&str]) -> Option<String> {
+        self.exec(program, args, &[]).ok()
     }
 
     pub(crate) fn git(&self, args: &[&str]) -> Option<String> {
@@ -118,8 +140,44 @@ pub fn run(
     match result {
         Ok(()) => 0,
         Err(e) => {
-            let _ = writeln!(err, "git-provenance: {e}");
+            let _ = writeln!(err, "git-provenance: {}", redact(&e.to_string()));
+            log_error(ctx, args, &e.to_string());
             1
         }
     }
+}
+
+/// `text` with the credentials of URLs removed: their user info and query.
+fn redact(text: &str) -> String {
+    text.split_whitespace()
+        .map(|word| {
+            let word = payload::without_credentials(word);
+            let cut = word
+                .find("://")
+                .and_then(|at| word[at..].find('?').map(|q| at + q));
+            cut.map_or(word.clone(), |q| word[..q].to_string())
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Appends a failure to `log` in the config directory. The hooks hide the
+/// exit code, so this is where a failed stamp or notes push shows up.
+fn log_error(ctx: &Ctx, args: &[String], message: &str) {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let line = format!(
+        "{ts} {} {}: {}\n",
+        ctx.cwd.display(),
+        redact(&args.join(" ")),
+        redact(message)
+    );
+    let _ = std::fs::create_dir_all(&ctx.home);
+    let _ = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(ctx.home.join("log"))
+        .and_then(|mut file| file.write_all(line.as_bytes()));
 }

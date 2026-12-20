@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use age::pq::Identity;
 
 use crate::config::Config;
-use crate::{Ctx, Result, ensure, github, payload, seal};
+use crate::{Ctx, Result, content, ensure, github, payload, seal};
 
 /// `keygen [host-label]`: creates the key pair and `config.json`.
 pub fn keygen(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
@@ -52,7 +52,8 @@ pub fn keygen(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
 
 /// `stamp [rev] [--print] [--force]`: attaches a stamp to a commit, `HEAD` by
 /// default. A commit that has one already keeps it, unless `--force`: amend
-/// and rebase copy the stamp of the original commit.
+/// and rebase copy the stamp of the original commit. Either way the stamp is
+/// also filed under the patch id of the commit.
 pub fn stamp(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
     let config = Config::load(ctx)?;
     let flag = |name: &str| args.iter().any(|a| a == name);
@@ -66,11 +67,42 @@ pub fn stamp(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
         return Ok(());
     }
     let notes_ref = format!("--ref={}", config.notes_ref());
-    if !flag("--force") && ctx.git(&["notes", &notes_ref, "show", rev]).is_some() {
-        return Ok(());
-    }
-    ctx.git(&["notes", &notes_ref, "add", "-f", "-m", &stamp, rev])
+    // An amended or rebased commit got the note of the original: keep it.
+    let kept = ctx
+        .git(&["notes", &notes_ref, "show", rev])
+        .filter(|_| !flag("--force"));
+    let stamp = if let Some(note) = kept {
+        note
+    } else {
+        ctx.git(&["notes", &notes_ref, "add", "-f", "-m", &stamp, rev])
+            .ok_or("git notes add failed")?;
+        stamp
+    };
+    // The same stamp under the patch id, which a rebase keeps; an amend may
+    // have changed it. Commits with the same changes, such as cherry-picks,
+    // share the key: keep every stamp.
+    if let Some(key) = content::key_of_commit(ctx, rev, true) {
+        let existing = ctx
+            .git(&["notes", &notes_ref, "show", &key])
+            .unwrap_or_default();
+        let mut seen = std::collections::BTreeSet::new();
+        let stamps: Vec<&str> = existing
+            .lines()
+            .chain(stamp.lines())
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && seen.insert(*line))
+            .collect();
+        ctx.git(&[
+            "notes",
+            &notes_ref,
+            "add",
+            "-f",
+            "-m",
+            &stamps.join("\n"),
+            &key,
+        ])
         .ok_or("git notes add failed")?;
+    }
     Ok(())
 }
 
@@ -102,14 +134,18 @@ pub fn pre_push(ctx: &Ctx, args: &[String], stdin: &mut dyn Read) -> Result<()> 
         ]);
         ctx.git(&["update-ref", "-d", &fetched]);
     }
-    ctx.git(&[
-        "push",
-        "-q",
-        "--no-verify",
-        remote,
-        &format!("{local}:{local}"),
-    ])
-    .ok_or("pushing the notes failed")?;
+    ctx.exec(
+        "git",
+        &[
+            "push",
+            "-q",
+            "--no-verify",
+            remote,
+            &format!("{local}:{local}"),
+        ],
+        &[],
+    )
+    .map_err(|e| format!("pushing the notes failed: {e}"))?;
     Ok(())
 }
 
@@ -154,20 +190,43 @@ pub fn show(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
     }
 
     let commit = ctx.git(&["rev-parse", target]).ok_or("unknown revision")?;
-    let note = ctx
-        .git(&["notes", &format!("--ref={name}"), "show", &commit])
-        .or_else(|| {
-            // Not here yet: the stamp may be on the remote only.
-            ctx.git(&[
+    // The note of `id` in `notes_ref`, read from the list of the notes: the
+    // blob of a patch key may not exist here.
+    let find = |notes_ref: &str, id: &str| {
+        let list = ctx.git(&["notes", &format!("--ref={notes_ref}"), "list"])?;
+        let blob = list
+            .lines()
+            .find_map(|l| l.split_once(' ').filter(|(_, o)| *o == id).map(|(n, _)| n))?;
+        ctx.git(&["cat-file", "-p", blob])
+    };
+    let remote = format!("{name}-remote");
+    let note = find(name, &commit).map(|note| (note, "")).or_else(|| {
+        // The stamp of the commit itself may be on the remote only; it wins
+        // over one found by the changes, which a rebase keeps.
+        let fetched = ctx
+            .git(&[
                 "fetch",
                 "-q",
                 "origin",
-                &format!("+refs/notes/{name}:refs/notes/{name}-remote"),
-            ])?;
-            ctx.git(&["notes", &format!("--ref={name}-remote"), "show", &commit])
-        });
-    let note = note.ok_or_else(|| format!("{commit}: no stamp"))?;
-    print_note(&config, &identity, &commit, &note, out)
+                &format!("+refs/notes/{name}:refs/notes/{remote}"),
+            ])
+            .is_some();
+        let refs = if fetched {
+            vec![name, remote.as_str()]
+        } else {
+            vec![name]
+        };
+        refs.iter()
+            .find_map(|r| find(r, &commit))
+            .map(|note| (note, ""))
+            .or_else(|| {
+                let key = content::key_of_commit(ctx, &commit, false)?;
+                let note = refs.iter().find_map(|r| find(r, &key))?;
+                Some((note, content::MATCHED))
+            })
+    });
+    let (note, label) = note.ok_or_else(|| format!("{commit}: no stamp"))?;
+    print_note(&config, &identity, &format!("{commit}{label}"), &note, out)
 }
 
 /// `decode [stamp]`: decrypts a raw stamp from the argument or stdin.
