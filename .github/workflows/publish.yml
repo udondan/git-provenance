@@ -75,14 +75,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Package
-        run: |
-          if [[ ! -f Cargo.toml ]]; then
-            echo "::notice::No Cargo.toml yet, nothing to package."
-            exit 0
-          fi
-          rustup update stable && rustup default stable
-          cargo package --locked
+      - run: rustup update stable && rustup default stable
+
+      - run: cargo package --locked
 
   binaries:
     name: Binary ${{ matrix.target }}
@@ -113,17 +108,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Look for the crate
-        id: crate
-        run: |
-          if [[ -f Cargo.toml ]]; then
-            echo "present=true" >>"$GITHUB_OUTPUT"
-          else
-            echo "::notice::No Cargo.toml yet, nothing to build."
-          fi
 
       - name: Install the toolchain
-        if: steps.crate.outputs.present
         run: |
           rustup update stable
           rustup default stable
@@ -134,18 +120,16 @@ jobs:
           fi
 
       - name: Build
-        if: steps.crate.outputs.present
         run: cargo build --release --locked --target "$TARGET"
 
       - name: Run the binary
-        if: steps.crate.outputs.present && matrix.runs
+        if: matrix.runs
         # Without arguments it prints its usage and exits with 2.
         run: |
           out=$("target/$TARGET/release/git-provenance" 2>&1 || true)
           grep -q 'git-provenance <command>' <<<"$out"
 
       - name: Pack
-        if: steps.crate.outputs.present
         id: pack
         run: |
           version=${TAG#v}
@@ -156,15 +140,14 @@ jobs:
           tar -czf "dist/$name.tar.gz" -C "target/$TARGET/release" git-provenance LICENSE README.md
           echo "archive=dist/$name.tar.gz" >>"$GITHUB_OUTPUT"
 
-      - if: steps.crate.outputs.present
-        uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7
         with:
           name: binary-${{ matrix.target }}
           path: ${{ steps.pack.outputs.archive }}
           if-no-files-found: error
 
       - name: Attach to the draft release
-        if: steps.crate.outputs.present && env.TAG != ''
+        if: env.TAG != ''
         env:
           GH_TOKEN: ${{ github.token }}
           ARCHIVE: ${{ steps.pack.outputs.archive }}
@@ -191,12 +174,7 @@ jobs:
 
       - name: Compute the checksums
         run: |
-          mkdir -p dist
           cd dist
-          if ! compgen -G 'git-provenance-*' >/dev/null; then
-            echo "::notice::No binaries yet, nothing to sum up."
-            exit 0
-          fi
           sha256sum git-provenance-* | sort -k2 >SHA256SUMS.txt
           cat SHA256SUMS.txt
           [[ $(wc -l <SHA256SUMS.txt) == 4 ]]
@@ -275,10 +253,6 @@ jobs:
 
       - name: Update the formula
         run: |
-          if ! compgen -G 'dist/git-provenance-*' >/dev/null; then
-            echo "::notice::No binaries yet, no formula."
-            exit 0
-          fi
           version=${TAG#v}
           bash src/.github/scripts/homebrew-formula.sh "${version:-0.0.0}" dist >tap/git-provenance.rb
           cat tap/git-provenance.rb

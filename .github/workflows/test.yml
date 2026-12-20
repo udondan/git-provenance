@@ -108,8 +108,6 @@ jobs:
     permissions:
       contents: read
       id-token: write # Codecov upload via OIDC
-    outputs:
-      crate: ${{ steps.crate.outputs.present }}
     steps:
       - name: Check turn
         if: needs.boarding-gate.result == 'failure' || needs.boarding-gate.result == 'cancelled'
@@ -120,39 +118,25 @@ jobs:
         with:
           persist-credentials: false
 
-      # The repository starts with its setup and gets its crate afterwards.
-      # Until then there is nothing to build.
-      - name: Look for the crate
-        id: crate
-        run: |
-          if [[ -f Cargo.toml ]]; then
-            echo "present=true" >>"$GITHUB_OUTPUT"
-          else
-            echo "::notice::No Cargo.toml yet, nothing to build."
-          fi
 
       - name: Install stable toolchain
-        if: steps.crate.outputs.present
         run: |
           rustup update stable
           rustup default stable
           rustup component add clippy rustfmt llvm-tools-preview
 
       - name: Install cargo-llvm-cov
-        if: steps.crate.outputs.present
         uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-llvm-cov
 
       - name: Toolchain info
-        if: steps.crate.outputs.present
         run: |
           cargo --version --verbose
           rustc --version
           cargo clippy --version
 
       - name: Rust dependency cache
-        if: steps.crate.outputs.present
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # Only main writes the cache. Pull requests restore it but don't add
@@ -160,19 +144,17 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Lint
-        if: steps.crate.outputs.present
         run: |
           cargo fmt --all -- --check
           cargo clippy --all-targets -- -D warnings
 
       - name: Test
-        if: steps.crate.outputs.present
         run: cargo llvm-cov --lcov --output-path lcov.info
 
       # Coverage of main is uploaded by the Coverage workflow, without waiting
       # in the queue.
       - name: Upload coverage to Codecov
-        if: steps.crate.outputs.present && github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request'
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           use_oidc: true
@@ -180,8 +162,7 @@ jobs:
           files: lcov.info
 
   # Codecov reports its checks asynchronously. This job waits for them, so the
-  # required job can depend on the coverage result. Without a crate there is
-  # no upload and nothing to wait for.
+  # required job can depend on the coverage result.
   coverage:
     name: Coverage
     runs-on: ubuntu-latest
@@ -196,12 +177,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.event.pull_request.head.sha }}
-          CRATE: ${{ needs.build.outputs.crate }}
         run: |
-          if [[ $CRATE != true ]]; then
-            echo "No Cargo.toml yet, no coverage to check."
-            exit 0
-          fi
           for _ in $(seq 30); do
             checks=$(gh api --paginate --slurp "repos/$REPO/commits/$SHA/check-runs?per_page=100" | jq -c '
               [.[].check_runs[] | select(.app.slug == "codecov" and (.name == "codecov/project" or .name == "codecov/patch"))]
