@@ -98,25 +98,13 @@ jobs:
         with:
           persist-credentials: false
 
-      # The repository got its setup before its crate. Without Rust files
-      # there is nothing to analyze, and CodeQL would fail.
-      - name: Look for Rust files
-        id: rust
-        run: |
-          if [[ -n $(git ls-files '*.rs') ]]; then
-            echo "present=true" >>"$GITHUB_OUTPUT"
-          else
-            echo "::notice::No Rust files yet, nothing to analyze."
-          fi
 
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
-        if: steps.rust.outputs.present
         with:
           languages: rust
           build-mode: none
 
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
-        if: steps.rust.outputs.present
         id: analyze
         with:
           category: /language:rust
@@ -124,7 +112,6 @@ jobs:
 
       # The analysis succeeds whatever it finds, so fail on the alerts that block the merge here.
       - name: Check results
-        if: steps.rust.outputs.present
         env:
           GH_TOKEN: ${{ github.token }}
           SARIF_ID: ${{ steps.analyze.outputs.sarif-id }}
