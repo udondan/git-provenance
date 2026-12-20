@@ -6,6 +6,7 @@
 //! does not display. Only the holder of the private key can read it.
 
 mod commands;
+mod completion;
 mod config;
 mod content;
 mod github;
@@ -117,7 +118,11 @@ pub const USAGE: &str = "git-provenance <command>
   stamp [rev] [--print] [--force]   attach an encrypted stamp as git note (post-commit hook)
   pre-push <remote>                 merge and push the notes ref (pre-push hook)
   show [rev|PR URL|owner/repo#N]    decrypt the stamps of a commit or pull request
-  decode [stamp]                    decrypt a raw stamp, from the argument or stdin";
+  decode [stamp]                    decrypt a raw stamp, from the argument or stdin
+  completion [bash|zsh|fish]        print the completion script of a shell, by default of $SHELL
+
+  -h, --help                        print this usage
+  -V, --version                     print the version";
 
 /// Runs the command line `args` (without the program name) and returns the
 /// exit code: 0 on success, 1 on an error, 2 on wrong usage.
@@ -135,6 +140,11 @@ pub fn run(
         Some("pre-push") => commands::pre_push(ctx, rest, stdin),
         Some("show") => commands::show(ctx, rest, out),
         Some("decode") => commands::decode(ctx, rest, stdin, out),
+        Some("completion") => completion::completion(ctx, rest, out),
+        Some("--help" | "-h") => writeln!(out, "{USAGE}").map_err(Into::into),
+        Some("--version" | "-V") => {
+            writeln!(out, "git-provenance {}", env!("CARGO_PKG_VERSION")).map_err(Into::into)
+        }
         _ => {
             let _ = writeln!(err, "{USAGE}");
             return 2;

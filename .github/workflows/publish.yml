@@ -128,6 +128,17 @@ jobs:
         run: |
           out=$("target/$TARGET/release/git-provenance" 2>&1 || true)
           grep -q 'git-provenance <command>' <<<"$out"
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          [[ $("target/$TARGET/release/git-provenance" --version) == "git-provenance $version" ]]
+
+      - name: Generate the completion scripts
+        run: |
+          bin=target/$TARGET/release/git-provenance
+          dir=target/$TARGET/release/completions
+          mkdir -p "$dir"
+          "$bin" completion bash >"$dir/git-provenance.bash"
+          "$bin" completion zsh >"$dir/_git-provenance"
+          "$bin" completion fish >"$dir/git-provenance.fish"
 
       - name: Pack
         id: pack
@@ -137,7 +148,7 @@ jobs:
           name="git-provenance-$version-$TARGET"
           mkdir -p dist
           cp LICENSE README.md "target/$TARGET/release/"
-          tar -czf "dist/$name.tar.gz" -C "target/$TARGET/release" git-provenance LICENSE README.md
+          tar -czf "dist/$name.tar.gz" -C "target/$TARGET/release" git-provenance LICENSE README.md completions
           echo "archive=dist/$name.tar.gz" >>"$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v7

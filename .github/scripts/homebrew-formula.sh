@@ -45,10 +45,13 @@ $(archive x86_64-unknown-linux-musl)
 
   def install
     bin.install "git-provenance"
+    bash_completion.install "completions/git-provenance.bash" => "git-provenance"
+    zsh_completion.install "completions/_git-provenance"
+    fish_completion.install "completions/git-provenance.fish"
   end
 
   test do
-    assert_match "git-provenance <command>", shell_output("#{bin}/git-provenance 2>&1", 2)
+    assert_match version.to_s, shell_output("#{bin}/git-provenance --version")
   end
 end
 FORMULA

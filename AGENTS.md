@@ -23,6 +23,8 @@ for setup, tests and commits apply to agents too.
   of `gh`) and the dispatch of the subcommands. Every program runs with the
   environment of the `Ctx` only, so tests control it completely.
 - `src/commands.rs`: `keygen`, `stamp`, `pre-push`, `show`, `decode`.
+- `src/completion.rs`, `src/completions/`: `completion` and the scripts it
+  prints; add new commands and flags to each script.
 - `src/payload.rs`: what a stamp records; `RECORDED_ENV` is the complete list
   of environment variables that go in.
 - `src/seal.rs`: JSON, deflate, padding and age encryption.

@@ -132,6 +132,97 @@ fn usage() {
 }
 
 #[test]
+fn help_and_version() {
+    let env = Env::new();
+    for flag in ["--help", "-h"] {
+        assert!(ok(&env.ctx, &[flag]).starts_with("git-provenance <command>"));
+    }
+    for flag in ["--version", "-V"] {
+        let version = format!("git-provenance {}\n", env!("CARGO_PKG_VERSION"));
+        assert_eq!(ok(&env.ctx, &[flag]), version);
+    }
+}
+
+#[test]
+fn prints_completion_scripts() {
+    let mut env = Env::new();
+    let commands: Vec<&str> = git_provenance::USAGE
+        .lines()
+        .skip(1)
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|word| !word.starts_with('-'))
+        .collect();
+    assert!(commands.contains(&"completion"));
+    for shell in ["bash", "zsh", "fish"] {
+        let script = ok(&env.ctx, &["completion", shell]);
+        for command in &commands {
+            assert!(script.contains(command), "{shell}: {command}");
+        }
+        // By its path, and as a login shell.
+        for name in [format!("/usr/bin/{shell}"), format!("-{shell}")] {
+            assert_eq!(ok(&env.ctx, &["completion", &name]), script);
+        }
+    }
+    let usage = "usage: completion bash|zsh|fish";
+    assert!(fails(&env.ctx, &["completion", "/bin/sh"]).contains(usage));
+    assert!(fails(&env.ctx, &["completion"]).contains(usage));
+    env.ctx.env.insert("SHELL".into(), "/bin/zsh".into());
+    assert!(ok(&env.ctx, &["completion"]).starts_with("#compdef git-provenance\n"));
+}
+
+#[test]
+fn completes_in_bash() {
+    let env = Env::new();
+    env.git("repo", &["branch", "feature"]);
+    // A ref name must not run as a command.
+    env.git("repo", &["branch", "fe$(touch${IFS}pwned)"]);
+    env.git("repo", &["remote", "add", "origin", "/nowhere"]);
+    let script = ok(&env.ctx, &["completion", "bash"])
+        + "COMP_WORDS=(\"$@\"); COMP_CWORD=$(($# - 1)); _git_provenance\n"
+        + "((${#COMPREPLY[@]} == 0)) || printf '%s|' \"${COMPREPLY[@]}\"\n";
+    let complete = |words: &[&str]| {
+        let mut args = vec!["-c", &script, "bash"];
+        args.extend(words);
+        let out = Command::new("bash")
+            .args(args)
+            .current_dir(env.path("repo"))
+            .env_clear()
+            .envs(&env.ctx.env)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{words:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let bin = "git-provenance";
+    for (words, expected) in [
+        (
+            &[bin, ""][..],
+            "keygen|stamp|pre-push|show|decode|completion|",
+        ),
+        (&[bin, "s"], "stamp|show|"),
+        (&[bin, "--"], "--help|--version|"),
+        (&[bin, "stamp", "--"], "--print|--force|"),
+        (&[bin, "stamp", "--print", "H"], "HEAD|"),
+        (&[bin, "show", "fea"], "feature|"),
+        (&[bin, "show", "HEAD", ""], ""),
+        (&[bin, "pre-push", ""], "origin|"),
+        (&[bin, "completion", ""], "bash|zsh|fish|"),
+        (&[bin, "decode", ""], ""),
+        // The completion of git does not add the space itself.
+        (&["git", "provenance", "st"], "stamp |"),
+        (
+            &["git", "-C", ".", "provenance", "show", "fea"],
+            "feature |",
+        ),
+        (&["git", "other", ""], ""),
+    ] {
+        assert_eq!(complete(words), expected, "{words:?}");
+    }
+    assert!(complete(&[bin, "show", "fe$"]).contains(r"fe\$\(touch"));
+    assert!(!env.path("repo/pwned").exists());
+}
+
+#[test]
 fn keygen_writes_private_files_once() {
     use std::os::unix::fs::PermissionsExt;
     let env = Env::new();

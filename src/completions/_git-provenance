@@ -1,0 +1,62 @@
+#compdef git-provenance
+# zsh completion for git-provenance, also as `git provenance`.
+
+__git_provenance_refs() {
+  local -a refs
+  refs=(HEAD ${(f)"$(git for-each-ref --format='%(refname:short)' refs/heads refs/remotes refs/tags 2>/dev/null)"})
+  _wanted revisions expl revision compadd -a refs
+}
+
+__git_provenance_remotes() {
+  local -a remotes
+  remotes=(${(f)"$(git remote 2>/dev/null)"})
+  _wanted remotes expl remote compadd -a remotes
+}
+
+_git-provenance() {
+  local curcontext=$curcontext state state_descr line expl ret=1
+  typeset -A opt_args
+  _arguments -C \
+    '(- *)'{-h,--help}'[print the usage]' \
+    '(- *)'{-V,--version}'[print the version]' \
+    '1: :->command' \
+    '*:: :->argument' && ret=0
+  case $state in
+    command)
+      local -a commands
+      commands=(
+        'keygen:create key pair and config'
+        'stamp:attach an encrypted stamp as git note'
+        'pre-push:merge and push the notes ref'
+        'show:decrypt the stamps of a commit or pull request'
+        'decode:decrypt a raw stamp'
+        'completion:print the completion script of a shell'
+      )
+      _describe -t commands command commands && ret=0
+      ;;
+    argument)
+      case $words[1] in
+        keygen) _message 'host label' && ret=0 ;;
+        stamp)
+          _arguments \
+            '--print[print the stamp without storing it]' \
+            '--force[replace an existing stamp]' \
+            '1: :__git_provenance_refs' && ret=0
+          ;;
+        pre-push) _arguments '1: :__git_provenance_remotes' && ret=0 ;;
+        show) _arguments '1: :__git_provenance_refs' && ret=0 ;;
+        decode) _message stamp && ret=0 ;;
+        completion) _arguments '1:shell:(bash zsh fish)' && ret=0 ;;
+      esac
+      ;;
+  esac
+  return ret
+}
+
+# Loaded from $fpath this file runs as the function itself, so it has to
+# complete right away. Otherwise it only registers the function.
+if (( ${funcstack[(Ie)_git-provenance]} )); then
+  _git-provenance "$@"
+else
+  compdef _git-provenance git-provenance
+fi
