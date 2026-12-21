@@ -107,6 +107,34 @@ cd /Users/jane/code/shop
 codex resume 01a297df-5c3e-7a10-8d42-6b9f0e1c7a35
 ```
 
+To do all of this in one step, add this function to your `~/.bashrc` or `~/.zshrc`. It needs [jq](https://jqlang.org):
+
+```bash
+# Resumes the agent session that made the newest commit of a pull request.
+resume-pr() (
+  stamp=$(git-provenance show "$1" | grep '^[{} ]' |
+    jq -s 'map(select(.env | .CLAUDE_CODE_SESSION_ID // .CODEX_THREAD_ID)) | max_by(.ts) // empty')
+  [ -n "$stamp" ] || { echo "no agent session found" >&2; exit 1; }
+  field() { jq -r "$1 // empty" <<<"$stamp"; }
+
+  # The worktree may be gone already: use the main checkout then.
+  cd "$(field .path)" 2>/dev/null || cd "$(field '.main_repo // .path')" || exit
+
+  claude=$(field .env.CLAUDE_CODE_SESSION_ID)
+  if [ -n "$claude" ]; then
+    claude --resume "$claude"
+  else
+    codex resume "$(field .env.CODEX_THREAD_ID)"
+  fi
+)
+```
+
+```sh
+resume-pr https://github.com/example/shop/pull/12
+```
+
+This works only on the machine where the session ran, not for sessions in the cloud. If Claude Code started Codex, it resumes the session of Claude Code.
+
 ## Encryption
 
 You choose how stamps are encrypted and how their format is hidden, with two options of `keygen`. The sizes are characters per stamp, for a commit of a Claude Code session in a worktree; long paths and branch names add to them.
