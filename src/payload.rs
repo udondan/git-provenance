@@ -6,6 +6,7 @@ use crate::Ctx;
 use crate::config::Config;
 
 /// Environment variables a stamp records. No others go in, so secrets don't.
+/// Stamps hold the position in this list: add new names at the end only.
 pub const RECORDED_ENV: &[&str] = &[
     "GIT_PROVENANCE_TRIGGER",
     "GIT_PROVENANCE_INITIATOR",
@@ -161,13 +162,7 @@ mod tests {
             gh: "gh".into(),
             api: String::new(),
         };
-        let config = Config {
-            recipient: String::new(),
-            obf_key: String::new(),
-            host_label: None,
-            notes_ref: None,
-            github_token: None,
-        };
+        let config = Config::new(String::new(), None);
         let value = build(&ctx, &config, "HEAD");
         let expected = ["unknown", "mac"][usize::from(cfg!(target_os = "macos"))];
         assert_eq!(value["host"], expected);

@@ -1,13 +1,16 @@
-//! Obfuscation layer around the age ciphertext.
+//! Obfuscation layer around the ciphertext, and the text form of a stamp.
 //!
-//! This layer adds no cryptographic strength; the age layer provides that.
-//! It hides the format: no recognisable age header, no standard base64, no
-//! stable structure. The code is public, so nothing here is fixed: every
-//! parameter, the order of the per-chunk steps and the number of rounds are
-//! derived from the installation's secret `obf_key`. Two installations with
-//! different keys produce structurally different output.
+//! This layer adds no cryptographic strength; the encryption provides that.
+//! It hides the format, in one of three ways:
 //!
-//! Encode pipeline:
+//! - `None`: plain base64url.
+//! - `Light`: XOR with a keystream and base64 with a permuted alphabet, both
+//!   derived from the installation's secret `obf_key`. Adds no bytes.
+//! - `Full`: no stable structure either. Every parameter, the order of the
+//!   per-chunk steps and the number of rounds are derived from `obf_key`. Two
+//!   installations with different keys produce structurally different output.
+//!
+//! Encode pipeline of `Full`:
 //!   for each round (1..=3, from key):
 //!     split into chunks (size range from key, sizes per stamp)
 //!     per chunk, in an order from the key: reverse / XOR with own keystream
@@ -24,7 +27,14 @@ use hkdf::Hkdf;
 use rand::Rng;
 use sha2::Sha256;
 
-const STD_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+use crate::alphabet::{Alphabet, STD_ALPHABET};
+
+/// The obfuscation of a stamp, with its key.
+pub enum Layer {
+    Full([u8; 32]),
+    Light([u8; 32]),
+    None,
+}
 
 struct Stream(ChaCha20);
 
@@ -63,6 +73,13 @@ fn derive(hk: &Hkdf<Sha256>, info: &[u8]) -> [u8; 32] {
     okm
 }
 
+/// The alphabet in the order of a key.
+fn keyed_alphabet(hk: &Hkdf<Sha256>) -> Alphabet {
+    let mut chars = *STD_ALPHABET;
+    Stream::new(derive(hk, b"alphabet")).shuffle(&mut chars);
+    Alphabet::new(chars)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Op {
     Reverse,
@@ -72,8 +89,7 @@ enum Op {
 
 /// Per-installation profile, derived from the master key only.
 struct Profile {
-    alphabet: [u8; 64],
-    reverse: [u8; 256],
+    alphabet: Alphabet,
     noise_gaps: Vec<usize>,
     salt_mask: Vec<u8>,
     salt_pos: u8, // relative position of the salt, in 1/256 of the length
@@ -87,13 +103,7 @@ impl Profile {
     fn new(master: &[u8; 32]) -> Self {
         let hk = Hkdf::<Sha256>::new(None, master);
 
-        let mut alphabet = *STD_ALPHABET;
-        Stream::new(derive(&hk, b"alphabet")).shuffle(&mut alphabet);
-        let mut reverse = [255u8; 256];
-        for (i, c) in (0u8..).zip(alphabet.iter()) {
-            reverse[usize::from(*c)] = i;
-        }
-
+        let alphabet = keyed_alphabet(&hk);
         let mut s = Stream::new(derive(&hk, b"profile"));
         let gap_min = s.range(2, 5);
         let gap_max = gap_min + s.range(3, 8);
@@ -115,7 +125,6 @@ impl Profile {
 
         Profile {
             alphabet,
-            reverse,
             noise_gaps,
             salt_mask,
             salt_pos,
@@ -242,7 +251,42 @@ fn unscramble_round(
     chunks.concat()
 }
 
-pub fn encode(master: &[u8; 32], data: &[u8]) -> String {
+/// The keystream and the alphabet of `Layer::Light`. The stream is the same
+/// for every stamp: it hides the format, the ciphertext is random already.
+fn light(master: &[u8; 32]) -> (Stream, Alphabet) {
+    let hk = Hkdf::<Sha256>::new(None, master);
+    (Stream::new(derive(&hk, b"light")), keyed_alphabet(&hk))
+}
+
+pub fn encode(layer: &Layer, data: &[u8]) -> String {
+    let chars = match layer {
+        Layer::Full(master) => return encode_full(master, data),
+        Layer::Light(master) => {
+            let (mut stream, alphabet) = light(master);
+            let mut bytes = data.to_vec();
+            stream.xor(&mut bytes);
+            alphabet.encode(&bytes)
+        }
+        Layer::None => Alphabet::new(*STD_ALPHABET).encode(data),
+    };
+    chars.into_iter().map(char::from).collect()
+}
+
+pub fn decode(layer: &Layer, text: &str) -> Result<Vec<u8>, String> {
+    let chars = text.trim().as_bytes();
+    match layer {
+        Layer::Full(master) => decode_full(master, text),
+        Layer::Light(master) => {
+            let (mut stream, alphabet) = light(master);
+            let mut bytes = alphabet.decode(chars)?;
+            stream.xor(&mut bytes);
+            Ok(bytes)
+        }
+        Layer::None => Alphabet::new(*STD_ALPHABET).decode(chars),
+    }
+}
+
+fn encode_full(master: &[u8; 32], data: &[u8]) -> String {
     let p = Profile::new(master);
     let salt: Vec<u8> = (0..p.salt_mask.len()).map(|_| rand::random()).collect();
 
@@ -260,16 +304,7 @@ pub fn encode(master: &[u8; 32], data: &[u8]) -> String {
     bytes.extend_from_slice(&masked);
     bytes.extend_from_slice(&body[at..]);
 
-    // keyed base64
-    let mut chars = Vec::with_capacity(bytes.len() * 4 / 3 + 4);
-    for group in bytes.chunks(3) {
-        let n = (u32::from(group[0]) << 16)
-            | (u32::from(*group.get(1).unwrap_or(&0)) << 8)
-            | u32::from(*group.get(2).unwrap_or(&0));
-        for k in 0..=group.len() {
-            chars.push(p.alphabet[((n >> (18 - 6 * k)) & 63) as usize]);
-        }
-    }
+    let chars = p.alphabet.encode(&bytes);
 
     // noise
     let mut rng = rand::rng();
@@ -277,7 +312,7 @@ pub fn encode(master: &[u8; 32], data: &[u8]) -> String {
     let (mut cnt, mut j) = (0usize, 0usize);
     for c in chars {
         if cnt == p.noise_gaps[j] {
-            out.push(p.alphabet[(rng.next_u32() % 64) as usize] as char);
+            out.push(p.alphabet.chars[(rng.next_u32() % 64) as usize] as char);
             j = (j + 1) % p.noise_gaps.len();
             cnt = 0;
         }
@@ -287,7 +322,7 @@ pub fn encode(master: &[u8; 32], data: &[u8]) -> String {
     out
 }
 
-pub fn decode(master: &[u8; 32], text: &str) -> Result<Vec<u8>, String> {
+fn decode_full(master: &[u8; 32], text: &str) -> Result<Vec<u8>, String> {
     let p = Profile::new(master);
 
     // strip noise
@@ -303,24 +338,7 @@ pub fn decode(master: &[u8; 32], text: &str) -> Result<Vec<u8>, String> {
         cnt += 1;
     }
 
-    // keyed base64
-    let mut bytes = Vec::new();
-    for group in chars.chunks(4) {
-        if group.len() < 2 {
-            return Err("truncated stamp".into());
-        }
-        let mut n = 0u32;
-        for (k, c) in group.iter().enumerate() {
-            let v = p.reverse[*c as usize];
-            if v == 255 {
-                return Err("invalid character in stamp".into());
-            }
-            n |= u32::from(v) << (18 - 6 * k);
-        }
-        for k in 0..group.len() - 1 {
-            bytes.push(((n >> (16 - 8 * k)) & 0xff) as u8);
-        }
-    }
+    let bytes = p.alphabet.decode(&chars)?;
     let salt_len = p.salt_mask.len();
     if bytes.len() <= salt_len {
         return Err("stamp too short".into());
@@ -354,16 +372,37 @@ mod tests {
                 let data: Vec<u8> = (0..len)
                     .map(|i| u8::try_from(i * 31 % 251).unwrap())
                     .collect();
-                let s = encode(&key, &data);
-                assert_eq!(decode(&key, &s).unwrap(), data, "key {k} len {len}");
+                let s = encode_full(&key, &data);
+                assert_eq!(decode_full(&key, &s).unwrap(), data, "key {k} len {len}");
             }
         }
     }
 
     #[test]
+    fn light_and_none_add_nothing() {
+        let data: Vec<u8> = (0..=255).collect();
+        let key = [7u8; 32];
+        for layer in [Layer::Light(key), Layer::None] {
+            for len in [0, 1, 2, 3, 200] {
+                let text = encode(&layer, &data[..len]);
+                assert_eq!(text.len(), (len * 4).div_ceil(3));
+                assert_eq!(decode(&layer, &text).unwrap(), &data[..len]);
+            }
+            assert!(decode(&layer, "?!?!").is_err());
+        }
+        assert_eq!(encode(&Layer::None, b"\xfb\xff"), "-_8");
+        let light = encode(&Layer::Light(key), &data);
+        assert_ne!(light, encode(&Layer::Light([8; 32]), &data));
+        assert_ne!(light, encode(&Layer::None, &data));
+    }
+
+    #[test]
     fn differs_each_time() {
         let key = [1u8; 32];
-        assert_ne!(encode(&key, b"same input"), encode(&key, b"same input"));
+        assert_ne!(
+            encode_full(&key, b"same input"),
+            encode_full(&key, b"same input")
+        );
     }
 
     #[test]
@@ -386,9 +425,9 @@ mod tests {
 
     #[test]
     fn wrong_key_does_not_roundtrip() {
-        let s = encode(&[3u8; 32], b"some payload bytes here");
+        let s = encode_full(&[3u8; 32], b"some payload bytes here");
         assert_ne!(
-            decode(&[4u8; 32], &s).ok().as_deref(),
+            decode_full(&[4u8; 32], &s).ok().as_deref(),
             Some(&b"some payload bytes here"[..])
         );
     }
@@ -404,17 +443,17 @@ mod error_tests {
         let p = Profile::new(&key);
         // A character outside the alphabet of this key.
         let foreign = (b'!'..=b'~')
-            .find(|c| p.reverse[usize::from(*c)] == 255)
+            .find(|c| p.alphabet.reverse[usize::from(*c)] == 255)
             .unwrap();
-        let valid = encode(&key, b"0123456789abcdef");
+        let valid = encode_full(&key, b"0123456789abcdef");
         let mut broken = valid.clone().into_bytes();
         broken[0] = foreign;
         assert_eq!(
-            decode(&key, std::str::from_utf8(&broken).unwrap()).unwrap_err(),
+            decode_full(&key, std::str::from_utf8(&broken).unwrap()).unwrap_err(),
             "invalid character in stamp"
         );
-        assert_eq!(decode(&key, "A").unwrap_err(), "truncated stamp");
-        assert_eq!(decode(&key, "").unwrap_err(), "stamp too short");
+        assert_eq!(decode_full(&key, "A").unwrap_err(), "truncated stamp");
+        assert_eq!(decode_full(&key, "").unwrap_err(), "stamp too short");
     }
 }
 
@@ -429,6 +468,6 @@ mod compatibility_tests {
     #[test]
     fn reads_stamps_of_0_1_0() {
         let data: Vec<u8> = (0u8..=200).collect();
-        assert_eq!(decode(&[0x5a; 32], VECTOR_0_1_0).unwrap(), data);
+        assert_eq!(decode_full(&[0x5a; 32], VECTOR_0_1_0).unwrap(), data);
     }
 }

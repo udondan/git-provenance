@@ -47,7 +47,7 @@ _git-provenance() {
     command)
       local -a commands
       commands=(
-        'keygen:create key pair and config'
+        'keygen:create key and config'
         'stamp:attach an encrypted stamp as git note'
         'pre-push:merge and push the notes ref'
         'show:decrypt the stamps of a commit or pull request'
@@ -58,7 +58,13 @@ _git-provenance() {
       ;;
     argument)
       case $words[1] in
-        keygen) _message 'host label' && ret=0 ;;
+        keygen)
+          _arguments \
+            '--encryption[how stamps are encrypted]:encryption:(symmetric pq x25519 none)' \
+            '--obfuscation[how the format of stamps is hidden]:obfuscation:(light full none)' \
+            '--rotate[replace the key of an existing config]' \
+            '1:host label: ' && ret=0
+          ;;
         stamp)
           _arguments \
             '--print[print the stamp without storing it]' \

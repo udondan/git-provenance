@@ -13,7 +13,7 @@ struct Env {
 }
 
 impl Env {
-    /// A temporary home with a key pair, and a repository with one commit.
+    /// A temporary home with a key, and a repository with one commit.
     fn new() -> Self {
         let dir = TempDir::new().unwrap();
         let gitconfig = dir.path().join("gitconfig");
@@ -45,6 +45,15 @@ impl Env {
         env.git_in(dir_of(&env, ""), &["init", "-q", "repo"]);
         env.commit("repo");
         env
+    }
+
+    fn config(&self) -> serde_json::Value {
+        let text = std::fs::read_to_string(self.ctx.home.join("config.json")).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn write_config(&self, config: &serde_json::Value) {
+        std::fs::write(self.ctx.home.join("config.json"), config.to_string()).unwrap();
     }
 
     fn path(&self, sub: &str) -> PathBuf {
@@ -207,6 +216,16 @@ fn completes_in_bash() {
         ),
         (&[bin, "s"], "stamp|show|"),
         (&[bin, "--"], "--help|--version|"),
+        (
+            &[bin, "keygen", "--"],
+            "--encryption|--obfuscation|--rotate|",
+        ),
+        (&[bin, "keygen", ""], ""),
+        (
+            &[bin, "keygen", "--encryption", ""],
+            "symmetric|pq|x25519|none|",
+        ),
+        (&[bin, "keygen", "--obfuscation", "f"], "full|"),
         (&[bin, "stamp", "--"], "--print|--force|"),
         (&[bin, "stamp", "--print", "H"], "HEAD|"),
         (&[bin, "show", "fea"], "feature|"),
@@ -248,13 +267,114 @@ fn keygen_writes_private_files_once() {
         .permissions()
         .mode();
     assert_eq!(config_mode & 0o777, 0o600);
-    let config: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(env.ctx.home.join("config.json")).unwrap())
-            .unwrap();
+    let config = env.config();
     assert_eq!(config["host_label"], "test-box");
-    assert!(config["recipient"].as_str().unwrap().starts_with("age1pq1"));
+    assert!(config["key"].as_str().unwrap().starts_with("symmetric:"));
+    assert_eq!(config["obfuscation"], "light");
     assert_eq!(config["obf_key"].as_str().unwrap().len(), 64);
     assert!(fails(&env.ctx, &["keygen"]).contains("refusing to overwrite"));
+}
+
+#[test]
+fn keygen_rejects_bad_arguments() {
+    let mut env = Env::new();
+    env.ctx.home = env.path("new");
+    for (args, message) in [
+        (&["--encryption"][..], "usage: keygen"),
+        (&["--obfuscation"], "usage: keygen"),
+        (&["--nope"], "usage: keygen"),
+        (&["mac", "pi"], "usage: keygen"),
+        (&["--encryption", "rsa"], "must be pq, x25519, symmetric"),
+        (&["--obfuscation", "much"], "must be full, light or none"),
+        (&["--rotate"], "cannot read"),
+    ] {
+        let args = [&["keygen"], args].concat();
+        assert!(fails(&env.ctx, &args).contains(message), "{args:?}");
+    }
+    // Errors are logged there, but nothing else is written.
+    assert!(!env.ctx.home.join("identity.txt").exists());
+    assert!(!env.ctx.home.join("config.json").exists());
+}
+
+#[test]
+fn stamps_with_every_encryption() {
+    let mut env = Env::new();
+    for (method, notice, reads_with_config) in [
+        ("pq", "Keep identity.txt on this machine only", false),
+        ("x25519", "Keep identity.txt on this machine only", false),
+        ("symmetric", "Keep config.json secret", true),
+        ("none", "WARNING: stamps are not encrypted", true),
+    ] {
+        env.ctx.home = env.path(method);
+        let args = ["keygen", "--encryption", method, "--obfuscation", "none"];
+        assert!(ok(&env.ctx, &args).contains(notice), "{method}");
+        assert!(env.config().get("obf_key").is_none());
+        let ctx = env.at("repo");
+        ok(&ctx, &["stamp", "--force"]);
+        assert_eq!(json_of(&ok(&ctx, &["show"]))["user"], "tester");
+        // A machine that only got the config.
+        std::fs::remove_file(env.ctx.home.join("identity.txt")).unwrap();
+        if reads_with_config {
+            assert_eq!(json_of(&ok(&ctx, &["show"]))["user"], "tester");
+        } else {
+            assert!(fails(&ctx, &["show"]).contains("no private key"));
+        }
+    }
+}
+
+#[test]
+fn rotates_the_key() {
+    let env = Env::new();
+    let ctx = env.at("repo");
+    let identity = env.ctx.home.join("identity.txt");
+    let mut config = env.config();
+    config["github_token"] = "token".into();
+    env.write_config(&config);
+    // As on a machine that only got the config: its key must not be lost.
+    std::fs::remove_file(&identity).unwrap();
+    let mut stamps = vec![ok(&ctx, &["stamp", "--print"])];
+    for args in [
+        &["--encryption", "x25519", "--obfuscation", "full"][..],
+        &["renamed"],
+        &["--encryption", "symmetric", "--obfuscation", "none"],
+    ] {
+        let old = env.config();
+        ok(&ctx, &[&["keygen", "--rotate"], args].concat());
+        let new = env.config();
+        assert_ne!(new["key"], old["key"]);
+        for kept in ["obf_key", "github_token"] {
+            assert_eq!(new[kept], config[kept]);
+        }
+        if args == ["renamed"] {
+            assert_eq!(new["host_label"], "renamed");
+            assert_eq!(new["obfuscation"], "full");
+            assert!(new["key"].as_str().unwrap().starts_with("x25519:"));
+        }
+        stamps.push(ok(&ctx, &["stamp", "--print"]));
+        // Without the end of the last line, as an editor may leave it.
+        let text = std::fs::read_to_string(&identity).unwrap();
+        std::fs::write(&identity, text.trim_end()).unwrap();
+    }
+    for stamp in stamps {
+        let shown = json_of(&ok(&ctx, &["decode", stamp.trim()]));
+        assert_eq!(shown["user"], "tester");
+    }
+    let text = std::fs::read_to_string(&identity).unwrap();
+    assert_eq!(text.matches("symmetric:").count(), 2);
+    assert_eq!(text.matches("x25519-private:").count(), 2);
+}
+
+#[test]
+fn explains_the_upgrade_from_0_2() {
+    let env = Env::new();
+    let mut ctx = env.at("repo");
+    env.write_config(&serde_json::json!({"recipient": "age1pq1x", "obf_key": "11".repeat(32)}));
+    for args in [&["stamp"][..], &["show"], &["keygen", "--rotate"]] {
+        assert!(fails(&ctx, args).contains("version 0.2 or older"));
+    }
+    ctx.env
+        .insert("GIT_PROVENANCE_RECIPIENT".into(), "age1pq1x".into());
+    assert!(fails(&ctx, &["stamp"]).contains("GIT_PROVENANCE_KEY"));
 }
 
 #[test]
@@ -330,9 +450,7 @@ fn records_worktrees() {
 #[test]
 fn config_from_the_environment() {
     let env = Env::new();
-    let config: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(env.ctx.home.join("config.json")).unwrap())
-            .unwrap();
+    let config = env.config();
     let mut ctx = env.at("repo");
     ctx.home = env.path("config");
     std::fs::rename(
@@ -342,10 +460,8 @@ fn config_from_the_environment() {
     .unwrap();
     assert!(fails(&ctx, &["stamp"]).contains("cannot read"));
     for (k, v) in [
-        (
-            "GIT_PROVENANCE_RECIPIENT",
-            config["recipient"].as_str().unwrap(),
-        ),
+        ("GIT_PROVENANCE_KEY", config["key"].as_str().unwrap()),
+        ("GIT_PROVENANCE_OBFUSCATION", "full"),
         (
             "GIT_PROVENANCE_OBF_KEY",
             config["obf_key"].as_str().unwrap(),
@@ -358,6 +474,13 @@ fn config_from_the_environment() {
     ok(&ctx, &["stamp"]);
     env.git("repo", &["notes", "--ref=other", "show", "HEAD"]);
     assert_eq!(json_of(&ok(&ctx, &["show"]))["host"], "cloud");
+    for level in ["light", "none"] {
+        ctx.env
+            .insert("GIT_PROVENANCE_OBFUSCATION".into(), level.into());
+        let stamp = ok(&ctx, &["stamp", "--print"]);
+        let shown = json_of(&ok(&ctx, &["decode", stamp.trim()]));
+        assert_eq!(shown["host"], "cloud");
+    }
 }
 
 #[test]
@@ -375,20 +498,19 @@ fn environment_overrides_the_config_file() {
 fn rejects_broken_configs() {
     let env = Env::new();
     let ctx = env.at("repo");
-    let path = env.ctx.home.join("config.json");
-    let mut config: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    let write = |config: &serde_json::Value| {
-        std::fs::write(&path, serde_json::to_string(config).unwrap()).unwrap();
-    };
-    std::fs::write(&path, "not json").unwrap();
+    let mut config = env.config();
+    std::fs::write(env.ctx.home.join("config.json"), "not json").unwrap();
     fails(&ctx, &["stamp"]);
     config["obf_key"] = "abc".into();
-    write(&config);
+    env.write_config(&config);
     assert!(fails(&ctx, &["stamp"]).contains("64 hex characters"));
     config["obf_key"] = "zz".repeat(32).into();
-    write(&config);
+    env.write_config(&config);
     assert!(fails(&ctx, &["stamp"]).contains("invalid digit"));
+    config["obf_key"] = "11".repeat(32).into();
+    config["key"] = "rsa:AAAA".into();
+    env.write_config(&config);
+    assert!(fails(&ctx, &["stamp"]).contains("invalid key"));
 }
 
 #[test]
@@ -409,6 +531,11 @@ fn needs_the_private_key() {
     let env = Env::new();
     let ctx = env.at("repo");
     let identity = env.ctx.home.join("identity.txt");
+    ok(&ctx, &["keygen", "--rotate", "--encryption", "x25519"]);
+    std::fs::write(&identity, "# empty\n").unwrap();
+    assert!(fails(&ctx, &["show"]).contains("no private key in"));
+    std::fs::write(&identity, "x").unwrap();
+    assert!(fails(&ctx, &["show"]).contains("identity.txt: invalid key"));
     std::fs::remove_file(&identity).unwrap();
     assert!(fails(&ctx, &["show"]).contains("no private key"));
     assert!(fails(&ctx, &["decode", "x"]).contains("no private key"));
