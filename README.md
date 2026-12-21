@@ -46,6 +46,95 @@ Recorded environment variables, if set:
 
 No other environment variables and no process arguments are recorded, so secrets don't end up in stamps.
 
+### Example
+
+A pull request with one commit, which a Claude Code session made in a worktree. This is all that others see in the note, with the default encryption and obfuscation:
+
+```console
+$ git notes --ref=refs/notes/meta show HEAD
+u_aebgilkD_ZZGxqyYcdUYqP4FS7j2oJYNyaxgRvrsRt3AUKBcIMcaJ5Zz3m6_LDfzZyULzmtUbQYUpF_YlrRMOCrvBIsTiibcawE4SbW6VYm5UdoC9NHuLuNX4p1TdwgwxYlllkF8TZ9okxcQ3CPpSE4TlqvP-irBwvUBAKHoCwgh0ArkrjtLNVwcuZOBTKnGNjk0UeMA7adQjFKv_CHZ7ILKvGc_veKvyyUUe
+```
+
+With your key, `show` decrypts it. Give it the URL of the pull request, and it lists the stamps of all its commits:
+
+```console
+$ git-provenance show https://github.com/example/shop/pull/12
+0a255a1fcc2ce909896b3627cf5d74a39ef3d7b4
+{
+  "branch": "fix/login",
+  "commit": "0a255a1fcc2ce909896b3627cf5d74a39ef3d7b4",
+  "env": {
+    "CLAUDECODE": "1",
+    "CLAUDE_CODE_ENTRYPOINT": "cli",
+    "CLAUDE_CODE_SESSION_ID": "3f0c9a52-7d1e-4b86-9c35-e2a4d8b6f017",
+    "TERM_PROGRAM": "iTerm.app"
+  },
+  "host": "mac",
+  "hostname": "janes-macbook.local",
+  "main_repo": "/Users/jane/code/shop",
+  "path": "/Users/jane/code/shop/.claude/worktrees/fix-login",
+  "procs": [
+    "git",
+    "zsh",
+    "claude"
+  ],
+  "remote": "https://github.com/example/shop.git",
+  "ts": 1797844930,
+  "user": "jane",
+  "v": 1,
+  "worktree": true
+}
+```
+
+In a clone of the repository, a branch or a commit works as well. For a branch, `show` prints the stamp of its last commit:
+
+```sh
+git-provenance show fix/login
+git-provenance show 0a255a1
+```
+
+To continue the session that made the commit, go to `path` on the machine named in `host` and resume it by its ID. For Claude Code, that is `CLAUDE_CODE_SESSION_ID`:
+
+```sh
+cd /Users/jane/code/shop/.claude/worktrees/fix-login
+claude --resume 3f0c9a52-7d1e-4b86-9c35-e2a4d8b6f017
+```
+
+A commit made by Codex has `CODEX_THREAD_ID` instead:
+
+```sh
+cd /Users/jane/code/shop
+codex resume 01a297df-5c3e-7a10-8d42-6b9f0e1c7a35
+```
+
+To do all of this in one step, add this function to your `~/.bashrc` or `~/.zshrc`. It needs [jq](https://jqlang.org):
+
+```bash
+# Resumes the agent session that made the newest commit of a pull request.
+resume-pr() (
+  stamp=$(git-provenance show "$1" | grep '^[{} ]' |
+    jq -s 'map(select(.env | .CLAUDE_CODE_SESSION_ID // .CODEX_THREAD_ID)) | max_by(.ts) // empty')
+  [ -n "$stamp" ] || { echo "no agent session found" >&2; exit 1; }
+  field() { jq -r "$1 // empty" <<<"$stamp"; }
+
+  # The worktree may be gone already: use the main checkout then.
+  cd "$(field .path)" 2>/dev/null || cd "$(field '.main_repo // .path')" || exit
+
+  claude=$(field .env.CLAUDE_CODE_SESSION_ID)
+  if [ -n "$claude" ]; then
+    claude --resume "$claude"
+  else
+    codex resume "$(field .env.CODEX_THREAD_ID)"
+  fi
+)
+```
+
+```sh
+resume-pr https://github.com/example/shop/pull/12
+```
+
+This works only on the machine where the session ran, not for sessions in the cloud. If Claude Code started Codex, it resumes the session of Claude Code.
+
 ## Encryption
 
 You choose how stamps are encrypted and how their format is hidden, with two options of `keygen`. The sizes are characters per stamp, for a commit of a Claude Code session in a worktree; long paths and branch names add to them.
