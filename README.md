@@ -48,17 +48,17 @@ No other environment variables and no process arguments are recorded, so secrets
 
 ### Example
 
-A commit that a Claude Code session made in a worktree. This is all that others see in the note, with the default encryption and obfuscation:
+A pull request with one commit, which a Claude Code session made in a worktree. This is all that others see in the note, with the default encryption and obfuscation:
 
 ```console
 $ git notes --ref=refs/notes/meta show HEAD
 u_aebgilkD_ZZGxqyYcdUYqP4FS7j2oJYNyaxgRvrsRt3AUKBcIMcaJ5Zz3m6_LDfzZyULzmtUbQYUpF_YlrRMOCrvBIsTiibcawE4SbW6VYm5UdoC9NHuLuNX4p1TdwgwxYlllkF8TZ9okxcQ3CPpSE4TlqvP-irBwvUBAKHoCwgh0ArkrjtLNVwcuZOBTKnGNjk0UeMA7adQjFKv_CHZ7ILKvGc_veKvyyUUe
 ```
 
-With your key, `show` decrypts it:
+With your key, `show` decrypts it. Give it the URL of the pull request, and it lists the stamps of all its commits:
 
 ```console
-$ git-provenance show HEAD
+$ git-provenance show https://github.com/example/shop/pull/12
 0a255a1fcc2ce909896b3627cf5d74a39ef3d7b4
 {
   "branch": "fix/login",
@@ -86,7 +86,26 @@ $ git-provenance show HEAD
 }
 ```
 
-`path` and `CLAUDE_CODE_SESSION_ID` are what you need to resume the session.
+In a clone of the repository, a branch or a commit works as well. For a branch, `show` prints the stamp of its last commit:
+
+```sh
+git-provenance show fix/login
+git-provenance show 0a255a1
+```
+
+To continue the session that made the commit, go to `path` on the machine named in `host` and resume it by its ID. For Claude Code, that is `CLAUDE_CODE_SESSION_ID`:
+
+```sh
+cd /Users/jane/code/shop/.claude/worktrees/fix-login
+claude --resume 3f0c9a52-7d1e-4b86-9c35-e2a4d8b6f017
+```
+
+A commit made by Codex has `CODEX_THREAD_ID` instead:
+
+```sh
+cd /Users/jane/code/shop
+codex resume 01a297df-5c3e-7a10-8d42-6b9f0e1c7a35
+```
 
 ## Encryption
 
