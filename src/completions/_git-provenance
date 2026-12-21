@@ -51,6 +51,7 @@ _git-provenance() {
         'stamp:attach an encrypted stamp as git note'
         'pre-push:merge and push the notes ref'
         'show:decrypt the stamps of a commit or pull request'
+        'resume:continue the agent session that made a branch or pull request'
         'decode:decrypt a raw stamp'
         'completion:print the completion script of a shell'
       )
@@ -74,6 +75,11 @@ _git-provenance() {
           ;;
         pre-push) _arguments '1: :__git_provenance_remotes' && ret=0 ;;
         show) _arguments '1: :__git_provenance_refs' && ret=0 ;;
+        resume)
+          _arguments \
+            '--print[only print the command]' \
+            '1: :__git_provenance_refs' && ret=0
+          ;;
         decode) _message stamp && ret=0 ;;
         completion) _arguments '1:shell:(bash zsh fish)' && ret=0 ;;
       esac

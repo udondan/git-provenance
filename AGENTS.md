@@ -24,6 +24,9 @@ for setup, tests and commits apply to agents too.
   environment of the `Ctx` only, so tests control it completely.
 - `src/keygen.rs`: `keygen`, with `--profile` and `--rotate`.
 - `src/commands.rs`: `stamp`, `pre-push`, `show`, `decode`.
+- `src/resume.rs`: `resume`: finds the newest agent session of a branch or pull
+  request, checks whether it can continue here and starts the agent.
+- `src/notes.rs`: the notes of commits, local and on `origin`.
 - `src/completion.rs`, `src/completions/`: `completion` and the scripts it
   prints; add new commands and flags to each script.
 - `src/payload.rs`: what a stamp records; `RECORDED_ENV` is the complete list

@@ -25,6 +25,7 @@ complete -c git-provenance -n __git_provenance_no_command -a keygen -d 'Create k
 complete -c git-provenance -n __git_provenance_no_command -a stamp -d 'Attach an encrypted stamp as git note'
 complete -c git-provenance -n __git_provenance_no_command -a pre-push -d 'Merge and push the notes ref'
 complete -c git-provenance -n __git_provenance_no_command -a show -d 'Decrypt the stamps of a commit or pull request'
+complete -c git-provenance -n __git_provenance_no_command -a resume -d 'Continue the agent session that made a branch or pull request'
 complete -c git-provenance -n __git_provenance_no_command -a decode -d 'Decrypt a raw stamp'
 complete -c git-provenance -n __git_provenance_no_command -a completion -d 'Print the completion script of a shell'
 
@@ -36,5 +37,7 @@ complete -c git-provenance -n '__git_provenance_at stamp' -l print -d 'Print the
 complete -c git-provenance -n '__git_provenance_at stamp' -l force -d 'Replace an existing stamp'
 complete -c git-provenance -n '__git_provenance_at stamp' -a '(__git_provenance_refs)'
 complete -c git-provenance -n '__git_provenance_at show 1' -a '(__git_provenance_refs)'
+complete -c git-provenance -n '__git_provenance_at resume' -l print -d 'Only print the command'
+complete -c git-provenance -n '__git_provenance_at resume' -a '(__git_provenance_refs)'
 complete -c git-provenance -n '__git_provenance_at pre-push 1' -a '(git remote 2>/dev/null)'
 complete -c git-provenance -n '__git_provenance_at completion 1' -a 'bash zsh fish'

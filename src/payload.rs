@@ -63,15 +63,25 @@ pub fn without_credentials(url: &str) -> String {
     format!("{scheme}://{rest}")
 }
 
+pub fn hostname(ctx: &Ctx) -> Option<String> {
+    ctx.run("hostname", &[])
+}
+
+/// What a stamp calls this machine.
+pub fn host(config: &Config, hostname: Option<&str>) -> String {
+    config
+        .host_label
+        .as_deref()
+        .or(PLATFORM_LABEL)
+        .or(hostname)
+        .unwrap_or("unknown")
+        .to_string()
+}
+
 /// The stamp of `rev` in the repository of the working directory.
 pub fn build(ctx: &Ctx, config: &Config, rev: &str) -> Value {
-    let hostname = ctx.run("hostname", &[]);
-    let host = config
-        .host_label
-        .clone()
-        .or(PLATFORM_LABEL.map(String::from))
-        .or(hostname.clone())
-        .unwrap_or("unknown".to_string());
+    let hostname = hostname(ctx);
+    let host = host(config, hostname.as_deref());
 
     let mut p = Map::new();
     p.insert("v".into(), json!(1));
@@ -134,8 +144,7 @@ mod tests {
             home: ".".into(),
             cwd: ".".into(),
             env: no_path(),
-            gh: "gh".into(),
-            api: String::new(),
+            ..Ctx::from_process()
         };
         assert_eq!(process_chain(&ctx), Vec::<String>::new());
     }
@@ -162,8 +171,7 @@ mod tests {
             home: ".".into(),
             cwd: "/".into(),
             env: no_path(),
-            gh: "gh".into(),
-            api: String::new(),
+            ..Ctx::from_process()
         };
         let config = Config::new(String::new(), None);
         let value = build(&ctx, &config, "HEAD");

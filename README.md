@@ -40,9 +40,9 @@ Recorded environment variables, if set:
 
 - `GIT_PROVENANCE_TRIGGER`: set this in automations, e.g. `automation:hourly-deps`
 - `GIT_PROVENANCE_INITIATOR`: set this when one session fans out work to other repositories, e.g. `owner/repo#123`. The stamps of the follow-up PRs then point back to the PR that started it.
-- `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_SESSION_ATTENDED` (`0` when nobody watches the session, as in automations), `CLAUDE_CODE_CHILD_SESSION`: set by Claude Code. With the session ID and `path` you can resume the session: `cd <path> && claude --resume <id>`.
-- `CLAUDE_CODE_REMOTE_SESSION_ID`: set by Claude Code in the cloud. It leads to the session in the browser and brings it into your terminal, see [below](#example).
-- `CODEX_THREAD_ID`, `CODEX_SANDBOX` (set when the commit was made inside the sandbox): set by Codex. Resume the session with `cd <path> && codex resume <CODEX_THREAD_ID>`.
+- `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_SESSION_ATTENDED` (`0` when nobody watches the session, as in automations), `CLAUDE_CODE_CHILD_SESSION`: set by Claude Code. With the session ID and `path`, `git-provenance resume` continues the session, see [below](#resume-the-session).
+- `CLAUDE_CODE_REMOTE_SESSION_ID`: set by Claude Code in the cloud. It leads to the session in the browser and brings it into your terminal.
+- `CODEX_THREAD_ID`, `CODEX_SANDBOX` (set when the commit was made inside the sandbox): set by Codex. `resume` continues these sessions as well.
 - `TERM_PROGRAM`, and whether the commit was made over SSH.
 
 No other environment variables and no process arguments are recorded, so secrets don't end up in stamps.
@@ -94,75 +94,26 @@ git-provenance show fix/login
 git-provenance show 0a255a1
 ```
 
-To continue the session that made the commit, go to `path` on the machine named in `host` and resume it by its ID. For Claude Code, that is `CLAUDE_CODE_SESSION_ID`:
+### Resume the session
+
+`resume` continues the agent session that made a pull request, in your terminal:
 
 ```sh
-cd /Users/jane/code/shop/.claude/worktrees/fix-login
-claude --resume 3f0c9a52-7d1e-4b86-9c35-e2a4d8b6f017
+git-provenance resume https://github.com/example/shop/pull/12
+git-provenance resume fix/login
+git-provenance resume            # the current branch
 ```
 
-A commit made by Codex has `CODEX_THREAD_ID` instead:
+It takes the newest stamp with a session of Claude Code or Codex. For a branch, it looks at all commits that are not in the default branch; for a commit, only at that one. If Claude Code started Codex, it resumes the session of Claude Code. With `--print`, it only prints the command:
 
-```sh
-cd /Users/jane/code/shop
-codex resume 01a297df-5c3e-7a10-8d42-6b9f0e1c7a35
+```console
+$ git-provenance resume --print fix/login
+cd /Users/jane/code/shop/.claude/worktrees/fix-login && claude --resume 3f0c9a52-7d1e-4b86-9c35-e2a4d8b6f017
 ```
 
-A session in the cloud has `CLAUDE_CODE_REMOTE_SESSION_ID` as well. Replace `cse_` at its start by `session_`, then open it in the browser or, in a clone of the repository, continue it in your terminal:
-
-```sh
-open https://claude.ai/code/session_01HJKLMNOPQRSTUVWXYZ
-claude --teleport session_01HJKLMNOPQRSTUVWXYZ
-```
-
-A chat in the cloud of Codex opens from any directory:
-
-```sh
-codex resume --cloud 01a297df-5c3e-7a10-8d42-6b9f0e1c7a35
-```
-
-To do all of this in one step, add this function to your `~/.bashrc` or `~/.zshrc`. It needs [jq](https://jqlang.org):
-
-```bash
-# Resumes the agent session that made the newest commit of a pull request.
-resume-pr() (
-  stamp=$(git-provenance show "$1" | grep '^[{} ]' |
-    jq -s 'map(select(.env | .CLAUDE_CODE_SESSION_ID // .CODEX_THREAD_ID)) | max_by(.ts) // empty')
-  [ -n "$stamp" ] || { echo "no agent session found" >&2; exit 1; }
-  field() { jq -r "$1 // empty" <<<"$stamp"; }
-
-  # A session in the cloud: its path does not exist here.
-  cloud=$(field .env.CLAUDE_CODE_REMOTE_SESSION_ID)
-  if [ -n "$cloud" ]; then
-    cloud=${cloud/#cse_/session_}
-    echo "https://claude.ai/code/$cloud"
-    claude --teleport "$cloud"
-    exit
-  fi
-
-  # The same for Codex, recognized by the host label of its cloud environment.
-  if [ "$(field .host)" = codex-cloud ]; then
-    codex resume --cloud "$(field .env.CODEX_THREAD_ID)"
-    exit
-  fi
-
-  # The worktree may be gone already: use the main checkout then.
-  cd "$(field .path)" 2>/dev/null || cd "$(field '.main_repo // .path')" || exit
-
-  claude=$(field .env.CLAUDE_CODE_SESSION_ID)
-  if [ -n "$claude" ]; then
-    claude --resume "$claude"
-  else
-    codex resume "$(field .env.CODEX_THREAD_ID)"
-  fi
-)
-```
-
-```sh
-resume-pr https://github.com/example/shop/pull/12
-```
-
-A local session can be resumed only on the machine where it ran. For a cloud session of Claude Code, run `resume-pr` in a clone of the repository without uncommitted changes, logged in to the claude.ai account of the session. Stamps written by version 0.3.1 or older don't have the ID of the cloud session. A stamp does not say whether Codex ran in the cloud, so the function goes by the host label `codex-cloud` from [the setup](#codex-in-the-cloud): change it there if you use another one. If Claude Code started Codex, it resumes the session of Claude Code.
+- **Local session**: it can be resumed only on the machine where it ran. On another one, `resume` names the machine and prints the command to run there. If the worktree is gone, the session continues in the main checkout. `resume` never switches branches; it tells you when another one is checked out.
+- **Claude Code in the cloud**: `resume` prints the link to the session and moves it to your terminal with `claude --teleport`. Run it in a clone of the repository without uncommitted changes, logged in to the claude.ai account of the session. Stamps written by version 0.3.1 or older don't have the ID of the cloud session.
+- **Codex in the cloud**: `resume` runs `codex resume --cloud`. A stamp does not say whether Codex ran in the cloud, so it goes by the host label `codex-cloud` from [the setup](#codex-in-the-cloud): keep that label.
 
 ## Encryption
 
@@ -451,6 +402,7 @@ New chats of a [Codex cloud environment](https://learn.chatgpt.com/codex/environ
 git-provenance show https://github.com/owner/repo/pull/12   # all commits of a PR (uses gh)
 git-provenance show owner/repo#12
 git-provenance show HEAD                                    # a commit in the current repository
+git-provenance resume fix/login                             # continue the agent session of a branch or PR
 git-provenance decode '<stamp>'                             # a raw stamp
 git-provenance stamp --print                                # print a stamp for HEAD without storing it
 git-provenance --version                                    # the version; --help lists all commands
