@@ -218,7 +218,7 @@ dependencies = [
 
 [[package]]
 name = "git-provenance"
-version = "0.3.3"
+version = "1.0.0"
 dependencies = [
  "base64",
  "chacha20",
