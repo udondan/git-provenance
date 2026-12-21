@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.2](https://github.com/udondan/git-provenance/compare/v0.3.1...v0.3.2) (2026-12-21)
+
+
+### Features
+
+* record the ID of Claude Code cloud sessions ([#42](https://github.com/udondan/git-provenance/issues/42)) ([447c72b](https://github.com/udondan/git-provenance/commit/447c72b75d329d9087e0b2660650acb70be63e6c))
+
 ## [0.3.1](https://github.com/udondan/git-provenance/compare/v0.3.0...v0.3.1) (2026-12-21)
 
 
