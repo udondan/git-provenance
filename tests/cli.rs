@@ -569,6 +569,7 @@ fn stamps_and_shows_a_commit() {
         // Codex, started by Claude Code: both sessions are recorded.
         ("CODEX_THREAD_ID", "01a297be-8f19-7e83-9e8e-10eeacd4d403"),
         ("CODEX_SANDBOX", "seatbelt"),
+        ("CLAUDE_CODE_REMOTE_SESSION_ID", "cse_01AbC"),
         ("CODEX_ACCESS_TOKEN", "must-not-leak"),
         ("GIT_PROVENANCE_INITIATOR", "o/r#1"),
         ("SSH_CONNECTION", "1.2.3.4 1 5.6.7.8 22"),
@@ -598,6 +599,7 @@ fn stamps_and_shows_a_commit() {
         "01a297be-8f19-7e83-9e8e-10eeacd4d403"
     );
     assert_eq!(shown["env"]["CODEX_SANDBOX"], "seatbelt");
+    assert_eq!(shown["env"]["CLAUDE_CODE_REMOTE_SESSION_ID"], "cse_01AbC");
     assert_eq!(shown["env"]["GIT_PROVENANCE_INITIATOR"], "o/r#1");
     assert_eq!(shown["env"]["SSH"], true);
     assert!(shown["env"].get("SECRET_TOKEN").is_none());

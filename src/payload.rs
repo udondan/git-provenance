@@ -18,6 +18,7 @@ pub const RECORDED_ENV: &[&str] = &[
     "TERM_PROGRAM",
     "CODEX_THREAD_ID",
     "CODEX_SANDBOX",
+    "CLAUDE_CODE_REMOTE_SESSION_ID",
 ];
 
 /// The names of the parent processes, nearest first; no arguments.

@@ -41,6 +41,7 @@ Recorded environment variables, if set:
 - `GIT_PROVENANCE_TRIGGER`: set this in automations, e.g. `automation:hourly-deps`
 - `GIT_PROVENANCE_INITIATOR`: set this when one session fans out work to other repositories, e.g. `owner/repo#123`. The stamps of the follow-up PRs then point back to the PR that started it.
 - `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_SESSION_ATTENDED` (`0` when nobody watches the session, as in automations), `CLAUDE_CODE_CHILD_SESSION`: set by Claude Code. With the session ID and `path` you can resume the session: `cd <path> && claude --resume <id>`.
+- `CLAUDE_CODE_REMOTE_SESSION_ID`: set by Claude Code in the cloud. It leads to the session in the browser and brings it into your terminal, see [below](#example).
 - `CODEX_THREAD_ID`, `CODEX_SANDBOX` (set when the commit was made inside the sandbox): set by Codex. Resume the session with `cd <path> && codex resume <CODEX_THREAD_ID>`.
 - `TERM_PROGRAM`, and whether the commit was made over SSH.
 
@@ -107,6 +108,19 @@ cd /Users/jane/code/shop
 codex resume 01a297df-5c3e-7a10-8d42-6b9f0e1c7a35
 ```
 
+A session in the cloud has `CLAUDE_CODE_REMOTE_SESSION_ID` as well. Replace `cse_` at its start by `session_`, then open it in the browser or, in a clone of the repository, continue it in your terminal:
+
+```sh
+open https://claude.ai/code/session_01HJKLMNOPQRSTUVWXYZ
+claude --teleport session_01HJKLMNOPQRSTUVWXYZ
+```
+
+A chat in the cloud of Codex opens from any directory:
+
+```sh
+codex resume --cloud 01a297df-5c3e-7a10-8d42-6b9f0e1c7a35
+```
+
 To do all of this in one step, add this function to your `~/.bashrc` or `~/.zshrc`. It needs [jq](https://jqlang.org):
 
 ```bash
@@ -116,6 +130,21 @@ resume-pr() (
     jq -s 'map(select(.env | .CLAUDE_CODE_SESSION_ID // .CODEX_THREAD_ID)) | max_by(.ts) // empty')
   [ -n "$stamp" ] || { echo "no agent session found" >&2; exit 1; }
   field() { jq -r "$1 // empty" <<<"$stamp"; }
+
+  # A session in the cloud: its path does not exist here.
+  cloud=$(field .env.CLAUDE_CODE_REMOTE_SESSION_ID)
+  if [ -n "$cloud" ]; then
+    cloud=${cloud/#cse_/session_}
+    echo "https://claude.ai/code/$cloud"
+    claude --teleport "$cloud"
+    exit
+  fi
+
+  # The same for Codex, recognized by the host label of its cloud environment.
+  if [ "$(field .host)" = codex-cloud ]; then
+    codex resume --cloud "$(field .env.CODEX_THREAD_ID)"
+    exit
+  fi
 
   # The worktree may be gone already: use the main checkout then.
   cd "$(field .path)" 2>/dev/null || cd "$(field '.main_repo // .path')" || exit
@@ -133,7 +162,7 @@ resume-pr() (
 resume-pr https://github.com/example/shop/pull/12
 ```
 
-This works only on the machine where the session ran, not for sessions in the cloud. If Claude Code started Codex, it resumes the session of Claude Code.
+A local session can be resumed only on the machine where it ran. For a cloud session of Claude Code, run `resume-pr` in a clone of the repository without uncommitted changes, logged in to the claude.ai account of the session. Stamps written by version 0.3.1 or older don't have the ID of the cloud session. A stamp does not say whether Codex ran in the cloud, so the function goes by the host label `codex-cloud` from [the setup](#codex-in-the-cloud): change it there if you use another one. If Claude Code started Codex, it resumes the session of Claude Code.
 
 ## Encryption
 
