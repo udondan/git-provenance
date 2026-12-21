@@ -164,9 +164,11 @@ fn commits_of(ctx: &Ctx, target: &str) -> Result<String> {
     ]
     .iter()
     .find_map(|name| commit(name));
-    let commits = base
-        .filter(|_| is_branch)
-        .and_then(|base| ctx.git(&["rev-list", &tip, &format!("^{base}")]))
+    // With a default branch of another name, the last commits have to do.
+    let range = base.map_or("--max-count=100".into(), |base| format!("^{base}"));
+    let commits = is_branch
+        .then(|| ctx.git(&["rev-list", &range, &tip]))
+        .flatten()
         .filter(|commits| !commits.is_empty());
     Ok(commits.unwrap_or(tip))
 }

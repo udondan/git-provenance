@@ -1643,6 +1643,12 @@ fn resumes_the_session_of_a_branch() {
         assert!(err.contains(&format!("{target}: no agent session found")));
     }
 
+    // Without a known default branch, it looks at the last commits.
+    env.git("repo", &["branch", "-q", "-m", "main", "trunk"]);
+    let (code, _, err, _) = agents.resume("repo", &["feature"]);
+    assert_eq!(code, 0, "{err}");
+    env.git("repo", &["branch", "-q", "-m", "trunk", "main"]);
+
     // The newest session wins. Codex on its own has its own session.
     env.git("repo", &["checkout", "-q", "-b", "codex", "main"]);
     // Its own message: in the same second, the commit would else be the one
