@@ -1,5 +1,11 @@
 # git-provenance
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/udondan/git-provenance/main/assets/header-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/udondan/git-provenance/main/assets/header-light.webp">
+  <img alt="git-provenance: Trace commits and pull requests to their source" src="https://raw.githubusercontent.com/udondan/git-provenance/main/assets/header-dark.webp">
+</picture>
+
 [![crates.io](https://img.shields.io/crates/v/git-provenance)](https://crates.io/crates/git-provenance)
 [![Test](https://github.com/udondan/git-provenance/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/udondan/git-provenance/actions/workflows/test.yml)
 [![codecov](https://codecov.io/gh/udondan/git-provenance/graph/badge.svg)](https://codecov.io/gh/udondan/git-provenance)
