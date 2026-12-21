@@ -1,7 +1,8 @@
 #!/bin/bash
-# Setup script for a cloud environment of Claude Code: installs the newest
-# git-provenance and global git hooks. How to use it:
+# Setup script for a cloud environment of Claude Code or Codex: installs the
+# newest git-provenance and global git hooks. How to use it:
 # https://github.com/udondan/git-provenance#claude-code-in-the-cloud
+# https://github.com/udondan/git-provenance#codex-in-the-cloud
 set -euo pipefail
 
 case "$(uname -m)" in
