@@ -7,16 +7,18 @@ license = "Apache-2.0"
 repository = "https://github.com/udondan/git-provenance"
 authors = ["Daniel Schroeder"]
 readme = "README.md"
-keywords = ["git", "provenance", "notes", "age", "ai-agents"]
+keywords = ["git", "provenance", "notes", "encryption", "ai-agents"]
 categories = ["command-line-utilities", "development-tools"]
 include = ["/src", "/LICENSE", "/README.md"]
 
 [dependencies]
-age = "=0.13.0"
 base64 = "=0.23.1"
 chacha20 = "=0.10.2"
-flate2 = "=1.1.11"
+chacha20poly1305 = "=0.11.0"
+# zlib-rs, because miniz_oxide has no preset dictionaries.
+flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 hkdf = "=0.13.0"
+hpke = { version = "=0.15.3", default-features = false, features = ["alloc", "chacha", "getrandom", "mlkem", "x25519"] }
 rand = "=0.10.5"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"

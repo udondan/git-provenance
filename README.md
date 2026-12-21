@@ -11,7 +11,8 @@ Find out where a commit or pull request came from: which machine, which path, wh
 When several machines, AI agent sessions and scheduled automations open pull requests in many repositories, it becomes hard to tell where a given PR was created. Sometimes a session that fixed a problem in one repository rolls the same fix out to twenty others. `git-provenance` attaches an encrypted provenance stamp to every commit, so you can trace it back later.
 
 - **Not visible.** The stamp is stored as a [git note](https://git-scm.com/docs/git-notes) under `refs/notes/meta`. It is not part of the commit message, and GitHub does not display notes.
-- **Encrypted.** Only the holder of the private key can read stamps. Machines that write stamps only need the public key.
+- **Encrypted.** You choose [the method](#encryption-methods): a shared key for the smallest stamps, or a key pair, so that machines that write stamps can't read them.
+- **Small.** About 280 characters per commit by default.
 - **No shared state.** No mapping file to sync between machines. The stamp travels with the repository.
 
 ## How it works
@@ -46,13 +47,53 @@ No other environment variables and no process arguments are recorded, so secrets
 
 ## Encryption
 
-Layers, inside out:
+You choose how stamps are encrypted and how their format is hidden, with two options of `keygen`. The sizes are characters per stamp, for a commit of a Claude Code session in a worktree; long paths and branch names add to them.
 
-1. JSON, deflate-compressed, padded with random bytes to a multiple of 128 bytes, so the length gives nothing away.
-2. [age](https://age-encryption.org) encryption with a hybrid post-quantum key (ML-KEM-768 with X25519) to your public key. This is the layer that protects the content.
-3. Obfuscation: several rounds of splitting into chunks, reversing chunks, XOR with a separate keystream per chunk, bit rotation and shuffling; the salt hidden inside the data; base64 with a permuted alphabet; noise characters at fixed gaps.
+### Encryption methods
 
-The obfuscation layer adds no cryptographic strength. It hides the format: without it, every stamp would start with the recognisable age header. All of its parameters (number of rounds, order of the per-chunk steps, chunk sizes, alphabet, noise gaps, salt position) are derived from the secret `obf_key` of your installation, so the code being public does not reveal how your stamps are structured.
+| `--encryption` | Method | Size | Who can read stamps | Safe against quantum computers |
+| --- | --- | --- | --- | --- |
+| `symmetric` (default) | ChaCha20-Poly1305 with a shared 256-bit key | 274 | every machine that writes stamps | yes |
+| `x25519` | HPKE with X25519 and ChaCha20-Poly1305 | 300 | only the holder of the private key | no |
+| `pq` | HPKE with X-Wing (ML-KEM-768 and X25519) and ChaCha20-Poly1305 | 1751 | only the holder of the private key | yes |
+| `none` | no encryption | 235 | everyone who can read the repository | – |
+
+Which one to use:
+
+- **`symmetric`**: all machines that write stamps are yours, and you trust them equally. One key writes and reads, so a machine or cloud environment that leaks its `config.json` leaks the content of all stamps.
+- **`x25519`**: some machines should write stamps but not read them. Nobody can break it today. But notes in a public repository can be copied now and decrypted once a large quantum computer exists.
+- **`pq`**: the same, and stamps have to stay secret for decades. The post-quantum key exchange alone takes 1120 bytes in every stamp, that is why it is six times as large.
+- **`none`**: only for repositories where everyone may know your user name, paths, host names and session IDs. Obfuscation does not change that.
+
+Older does not simply mean smaller and weaker. X25519 is older than ML-KEM and much smaller, and safe except against quantum computers. RSA is older still, but needs at least 256 bytes per stamp and falls to quantum computers as well, so it is not offered.
+
+### Obfuscation levels
+
+| `--obfuscation` | Effect | Additional size |
+| --- | --- | --- |
+| `light` (default) | XOR with a keystream and base64 with a permuted alphabet, both derived from the `obf_key` of your installation. All your stamps start with the same character. | none |
+| `full` | Several rounds of splitting into chunks, reversing, XOR, bit rotation and shuffling, a hidden salt, and noise characters. Everything about it depends on `obf_key`, and no two stamps have the same structure. | about 20 %, depending on `obf_key` |
+| `none` | Plain base64url. Needs no `obf_key`. | none |
+
+Obfuscation adds no cryptographic strength. It only hides that a note is a stamp of git-provenance; the encryption protects the content.
+
+### Format
+
+Inside out:
+
+1. The fields in a compact binary form: commit and session ID as raw bytes, everything else deflate-compressed with a built-in dictionary.
+2. Padding to a multiple of 16 bytes, so that the length tells little, and the encryption. With `none`, both are left out.
+3. The obfuscation, and base64.
+
+### Change the method
+
+```sh
+git-provenance keygen --rotate --encryption x25519
+```
+
+This writes a new key into `config.json` and keeps everything you don't name: obfuscation, host label, notes ref and token. The old key stays in `identity.txt`, so this machine still reads the stamps written before. Copy the new `config.json` to the other machines afterwards, and update `GIT_PROVENANCE_KEY` where you use environment variables: until then, those machines and sessions that are still running write stamps with the old key. Without `--encryption` it replaces the key and keeps the method, for example after a key was leaked. Stamps that were already pushed stay readable with the leaked key.
+
+To change only the obfuscation, set `obfuscation` in `config.json` on every machine. If there is no `obf_key` yet, because it was `none` from the start, run `keygen --rotate --obfuscation light` instead, which creates one, and distribute the new `config.json`. Stamps of every level stay readable as long as `obf_key` stays the same.
 
 ## Install
 
@@ -91,10 +132,14 @@ git-provenance keygen mac
 
 This creates `~/.config/git-provenance/`:
 
-- `identity.txt`: the private key. Keep it on this machine only, and back it up: without it, existing stamps can't be read.
-- `config.json`: the public key (`recipient`), the obfuscation key (`obf_key`) and the host label.
+- `identity.txt`: the keys that read stamps. Keep it on this machine only, and back it up: without it, existing stamps can't be read.
+- `config.json`: the key that writes stamps (`key`), the obfuscation (`obfuscation`, `obf_key`) and the host label. With the default encryption `symmetric`, its key also reads stamps, so keep this file secret, too.
 
-The keys are age's hybrid post-quantum keys. Version 0.1 used classic X25519 keys, which are no longer accepted: to upgrade, move `~/.config/git-provenance` aside, run `keygen` again and copy the new `config.json` to the machines that write stamps. Stamps written with the old key stay readable only with version 0.1 and the old key.
+Add `--encryption` and `--obfuscation` to choose [other methods](#encryption), for example `keygen mac --encryption pq --obfuscation full`.
+
+#### Upgrade from version 0.2 or older
+
+The format of the stamps and the keys changed. Version 0.3 can't read older stamps, and older versions can't read new ones. Update git-provenance on all machines, move `~/.config/git-provenance` aside, run `keygen` again and copy the new `config.json` to the machines that write stamps. Where you use environment variables, replace `GIT_PROVENANCE_RECIPIENT` by `GIT_PROVENANCE_KEY`. Older stamps stay readable only with version 0.2 and the old directory, for example with `GIT_PROVENANCE_HOME`.
 
 ### 2. On every machine that writes stamps
 
@@ -103,10 +148,12 @@ Copy `config.json` (not `identity.txt`) to `~/.config/git-provenance/config.json
 Where no config file is possible, for example in a cloud sandbox, use environment variables instead:
 
 ```sh
-export GIT_PROVENANCE_RECIPIENT=age1pq1...
+export GIT_PROVENANCE_KEY=symmetric:...        # `key` of config.json
 export GIT_PROVENANCE_OBF_KEY=<64 hex chars>
 export GIT_PROVENANCE_HOST_LABEL=cloud
 ```
+
+If the obfuscation is not `light`, also set `GIT_PROVENANCE_OBFUSCATION`. It overrides `config.json` as well.
 
 The config directory can be moved with `GIT_PROVENANCE_HOME`, the notes ref with `notes_ref` or `GIT_PROVENANCE_NOTES_REF` (default `meta`).
 
@@ -178,10 +225,10 @@ Cloud sessions of [Claude Code](https://claude.ai/code) start on a fresh machine
 
 1. On [claude.ai/code](https://claude.ai/code), open the environment selector below the message box. Select **New environment**, or the settings icon next to an existing one.
 2. Paste the content of [`claude-code-cloud-setup.sh`](https://github.com/udondan/git-provenance/blob/main/scripts/claude-code-cloud-setup.sh) into **Setup script**. It installs the newest release and global hooks that also run the hooks of the repository.
-3. Add these lines to **Environment variables**, with `recipient` and `obf_key` from the `config.json` of the machine that reads the stamps:
+3. Add these lines to **Environment variables**, with `key` and `obf_key` from the `config.json` of the machine that reads the stamps:
 
    ```sh
-   GIT_PROVENANCE_RECIPIENT=age1pq1...
+   GIT_PROVENANCE_KEY=symmetric:...
    GIT_PROVENANCE_OBF_KEY=<64 hex chars>
    GIT_PROVENANCE_HOST_LABEL=cloud
    GIT_PROVENANCE_GITHUB_TOKEN=github_pat_...
@@ -195,7 +242,7 @@ Cloud sessions of [Claude Code](https://claude.ai/code) start on a fresh machine
 
 The token is required here: the git proxy of the cloud accepts only branches and refuses the notes with a 403. [Write the notes through the GitHub API](#write-the-notes-through-the-github-api) lists the permission it needs.
 
-- Everyone who can use the environment can read its variables, the token included. Limit the token to the repositories you need, and don't add it to a shared environment. **Network secrets** can't hold it, because git-provenance itself has to read it.
+- Everyone who can use the environment can read its variables, the token included. With the encryption `symmetric` they can also read all your stamps; `x25519` and `pq` avoid that. Limit the token to the repositories you need, and don't add it to a shared environment. **Network secrets** can't hold it, because git-provenance itself has to read it.
 - The default network access is enough. A custom one has to allow `github.com`, `release-assets.githubusercontent.com` and `api.github.com`.
 - The result of the setup script is cached, so a new release arrives only when the cache expires after about two days. To get it at once, change the script, for example a comment, and start a new session.
 - If the download fails, the script fails too, and the session may not start.

@@ -26,10 +26,13 @@ for setup, tests and commits apply to agents too.
 - `src/completion.rs`, `src/completions/`: `completion` and the scripts it
   prints; add new commands and flags to each script.
 - `src/payload.rs`: what a stamp records; `RECORDED_ENV` is the complete list
-  of environment variables that go in.
-- `src/seal.rs`: JSON, deflate, padding and age encryption.
-- `src/obf.rs`: the obfuscation layer. Every parameter comes from the key;
-  nothing about the layout of a stamp may be fixed in the code.
+  of environment variables that go in. Add new ones at the end only.
+- `src/pack.rs`: the compact binary form of a record, with a fixed dictionary.
+- `src/seal.rs`: the keys, padding and encryption. `src/vectors.txt` has a
+  stamp of every method that has to stay readable.
+- `src/alphabet.rs`: base64 with the characters in any order.
+- `src/obf.rs`: the obfuscation layer. In `full`, every parameter comes from
+  the key; nothing about the layout of a stamp may be fixed in the code.
 - `src/github.rs`: the notes of a pull request, read through `gh`.
 - `tests/cli.rs`: end-to-end tests with temporary keys, repositories, bare
   remotes and a fake `gh`.

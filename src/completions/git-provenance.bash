@@ -46,6 +46,16 @@ _git_provenance() {
 		return 0
 	fi
 	case ${COMP_WORDS[at + 1]} in
+	keygen)
+		case ${COMP_WORDS[COMP_CWORD - 1]} in
+		--encryption) __git_provenance_reply < <(printf '%s\n' symmetric pq x25519 none) ;;
+		--obfuscation) __git_provenance_reply < <(printf '%s\n' light full none) ;;
+		*)
+			[[ $cur != -* ]] ||
+				__git_provenance_reply < <(printf '%s\n' --encryption --obfuscation --rotate)
+			;;
+		esac
+		;;
 	stamp)
 		if [[ $cur == -* ]]; then
 			__git_provenance_reply < <(printf '%s\n' --print --force)

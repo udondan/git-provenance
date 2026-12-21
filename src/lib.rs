@@ -2,15 +2,17 @@
 //!
 //! A stamp records where a commit was made: machine, path, worktree, branch,
 //! the AI agent session or automation, and the parent processes. It is
-//! encrypted with age to a public key and stored as a git note, which GitHub
-//! does not display. Only the holder of the private key can read it.
+//! encrypted and stored as a git note, which GitHub does not display. Who can
+//! read it depends on the encryption, see `keygen` in the README.
 
+mod alphabet;
 mod commands;
 mod completion;
 mod config;
 mod content;
 mod github;
-pub mod obf;
+mod obf;
+mod pack;
 mod payload;
 mod seal;
 
@@ -114,7 +116,10 @@ pub(crate) fn ensure(condition: bool, message: &str) -> Result<()> {
 
 pub const USAGE: &str = "git-provenance <command>
 
-  keygen [host-label]               create key pair and config (once, on the reading machine)
+  keygen [host-label]               create key and config (once, on the reading machine)
+    --encryption <method>           symmetric (default), pq, x25519 or none
+    --obfuscation <level>           light (default), full or none
+    --rotate                        replace the key of an existing config
   stamp [rev] [--print] [--force]   attach an encrypted stamp as git note (post-commit hook)
   pre-push <remote>                 merge and push the notes ref (pre-push hook)
   show [rev|PR URL|owner/repo#N]    decrypt the stamps of a commit or pull request
