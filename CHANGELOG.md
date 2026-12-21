@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.3](https://github.com/udondan/git-provenance/compare/v0.3.2...v0.3.3) (2026-12-21)
+
+
+### Features
+
+* resume the agent session of a branch or pull request ([#45](https://github.com/udondan/git-provenance/issues/45)) ([a128df0](https://github.com/udondan/git-provenance/commit/a128df0c1e7a52a8227aae0ce8a3fe09de295c8e))
+
 ## [0.3.2](https://github.com/udondan/git-provenance/compare/v0.3.1...v0.3.2) (2026-12-21)
 
 
