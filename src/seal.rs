@@ -14,7 +14,8 @@ use hpke::kem::{X25519HkdfSha256, XWingRejectNonContrib};
 use hpke::{Deserializable, Kem, OpModeR, OpModeS, Serializable};
 use serde_json::Value;
 
-use crate::config::Config;
+use crate::config::{Config, parse_obf_key};
+use crate::obf::Layer;
 use crate::{Ctx, Result, ensure, obf, pack};
 
 const VERSION: u8 = 1;
@@ -233,58 +234,95 @@ fn unpad(mut padded: Vec<u8>) -> Option<Vec<u8>> {
     Some(padded)
 }
 
-/// The keys in the text of an identity file.
-fn parse_identity(text: &str) -> Result<Vec<Key>> {
-    text.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(Key::parse)
-        .collect()
+/// What an `obf_key` starts with in `identity.txt`.
+pub const OBF_PREFIX: &str = "obf:";
+
+/// Everything that reads stamps.
+#[derive(Default)]
+pub struct Keyring {
+    keys: Vec<Key>,
+    obf_keys: Vec<[u8; 32]>,
 }
 
-/// Every key that can read stamps: the ones of `identity.txt`, and the one of
-/// the config unless it is a public key.
-pub fn load_keys(ctx: &Ctx, config: &Config) -> Result<Vec<Key>> {
-    let own = config.key()?;
-    let path = ctx.home.join("identity.txt");
-    let mut keys = match std::fs::read_to_string(&path) {
-        Ok(text) => parse_identity(&text).map_err(|e| format!("{}: {e}", path.display()))?,
-        Err(_) if own.reads() => Vec::new(),
-        Err(e) => return Err(format!("no private key ({}): {e}", path.display()).into()),
-    };
-    if !keys.contains(&own) {
-        keys.push(own);
+impl Keyring {
+    /// The keys of `identity.txt`, and the ones of the config and its
+    /// profiles that are not public keys.
+    pub fn load(ctx: &Ctx, config: &Config) -> Result<Self> {
+        let mut ring = Keyring::default();
+        let of_profiles = config.profiles.values().map(|p| &p.key);
+        for key in std::iter::once(&config.key).chain(of_profiles) {
+            ring.add_key(Key::parse(key)?);
+        }
+        for obf_key in config.obf_keys() {
+            ring.add_obf_key(parse_obf_key(obf_key)?);
+        }
+        let path = ctx.home.join("identity.txt");
+        // A machine that got only the config has no such file.
+        if path.exists() {
+            std::fs::read_to_string(&path)
+                .map_err(Into::into)
+                .and_then(|text| ring.add_identity(&text))
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        Ok(ring)
     }
-    keys.retain(Key::reads);
-    ensure(
-        !keys.is_empty(),
-        &format!("no private key in {}", path.display()),
-    )?;
-    Ok(keys)
+
+    fn add_identity(&mut self, text: &str) -> Result<()> {
+        for line in text.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            match line.strip_prefix(OBF_PREFIX) {
+                Some(obf_key) => self.add_obf_key(parse_obf_key(obf_key)?),
+                None => self.add_key(Key::parse(line)?),
+            }
+        }
+        Ok(())
+    }
+
+    fn add_key(&mut self, key: Key) {
+        // `open` always tries `none`.
+        if key.reads() && key.method != Method::None && !self.keys.contains(&key) {
+            self.keys.push(key);
+        }
+    }
+
+    fn add_obf_key(&mut self, obf_key: [u8; 32]) {
+        if !self.obf_keys.contains(&obf_key) {
+            self.obf_keys.push(obf_key);
+        }
+    }
+
+    /// Decrypts a stamp with whichever keys fit, of whatever method and
+    /// obfuscation it is. Also tells whether it was encrypted at all. That is
+    /// tried first, so that random bytes never pass for an unencrypted stamp.
+    pub fn open(&self, stamp: &str) -> Result<(Method, Value)> {
+        let keyed = self
+            .obf_keys
+            .iter()
+            .flat_map(|key| [Layer::Light(*key), Layer::Full(*key)]);
+        let decoded: Vec<Vec<u8>> = std::iter::once(Layer::None)
+            .chain(keyed)
+            .filter_map(|layer| obf::decode(&layer, stamp).ok())
+            .collect();
+        let (none, _) = Key::generate(Method::None);
+        for key in self.keys.iter().chain([&none]) {
+            let record = decoded
+                .iter()
+                .filter_map(|bytes| key.decrypt(bytes))
+                .find_map(|plain| pack::unpack(&plain).ok());
+            if let Some(record) = record {
+                return Ok((key.method, record));
+            }
+        }
+        Err("no key in identity.txt or config.json fits, or it is damaged or of version 0.2 or older".into())
+    }
 }
 
 pub fn seal(config: &Config, record: &Value) -> Result<String> {
-    let layer = config.layer(config.obfuscation)?;
+    let layer = config.layer()?;
     let sealed = config.key()?.encrypt(&pack::pack(record)?)?;
     Ok(obf::encode(&layer, &sealed))
-}
-
-/// Decrypts a stamp with whichever key fits. The obfuscation may have been
-/// changed since, so every one is tried, the one of the config first.
-pub fn open(config: &Config, keys: &[Key], stamp: &str) -> Result<Value> {
-    for layer in config.layers()? {
-        let Ok(bytes) = obf::decode(&layer, stamp) else {
-            continue;
-        };
-        let record = keys
-            .iter()
-            .filter_map(|key| key.decrypt(&bytes))
-            .find_map(|plain| pack::unpack(&plain).ok());
-        if let Some(record) = record {
-            return Ok(record);
-        }
-    }
-    Err("no key fits, or it is damaged or of version 0.2 or older".into())
 }
 
 #[cfg(test)]
@@ -293,6 +331,19 @@ mod tests {
     use crate::config::Obfuscation;
 
     const OBF_KEY: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+    const LEVELS: [Obfuscation; 3] = [Obfuscation::Full, Obfuscation::Light, Obfuscation::None];
+
+    fn keyring(key: &Key) -> Keyring {
+        let mut ring = Keyring::default();
+        // Others don't get in the way.
+        for method in Method::ALL {
+            ring.add_key(Key::generate(method).1);
+        }
+        ring.add_obf_key([7; 32]);
+        ring.add_key(key.clone());
+        ring.add_obf_key([0x11; 32]);
+        ring
+    }
 
     fn config(key: &Key, obfuscation: Obfuscation) -> Config {
         Config {
@@ -307,22 +358,13 @@ mod tests {
         for method in Method::ALL {
             let (public, private) = Key::generate(method);
             assert!(Key::parse(&private.to_text()).unwrap() == private);
-            for obfuscation in Obfuscation::ALL {
-                let config = config(&public, obfuscation);
-                let stamp = seal(&config, &record).unwrap();
-                // Also after the obfuscation was changed.
-                for now in Obfuscation::ALL {
-                    let config = self::config(&public, now);
-                    let keys = [private.clone()];
-                    assert_eq!(open(&config, &keys, &stamp).unwrap(), record);
-                }
-                // The wrong key: another one, and one of another method.
-                for other in Method::ALL {
-                    let (_, key) = Key::generate(other);
-                    if key != private {
-                        assert!(open(&config, &[key], &stamp).is_err());
-                    }
-                }
+            for obfuscation in LEVELS {
+                let stamp = seal(&config(&public, obfuscation), &record).unwrap();
+                let opened = keyring(&private).open(&stamp).unwrap();
+                assert_eq!(opened, (method, record.clone()));
+                // Without the right key; `none` needs no key.
+                let (_, other) = Key::generate(method);
+                assert_eq!(keyring(&other).open(&stamp).is_ok(), method == Method::None);
             }
         }
     }
@@ -336,8 +378,8 @@ mod tests {
             let (key, stamp) = line.split_once(' ').unwrap();
             let key = Key::parse(key).unwrap();
             methods.push(key.method);
-            let config = config(&key, Obfuscation::Light);
-            assert_eq!(open(&config, &[key], stamp).unwrap(), pack::example());
+            let opened = keyring(&key).open(stamp).unwrap();
+            assert_eq!(opened, (key.method, pack::example()));
         }
         assert_eq!(methods, Method::ALL);
     }

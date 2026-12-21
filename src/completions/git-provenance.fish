@@ -30,7 +30,8 @@ complete -c git-provenance -n __git_provenance_no_command -a completion -d 'Prin
 
 complete -c git-provenance -n '__git_provenance_at keygen' -l encryption -x -a 'symmetric pq x25519 none' -d 'How stamps are encrypted'
 complete -c git-provenance -n '__git_provenance_at keygen' -l obfuscation -x -a 'light full none' -d 'How the format of stamps is hidden'
-complete -c git-provenance -n '__git_provenance_at keygen' -l rotate -d 'Replace the key of an existing config'
+complete -c git-provenance -n '__git_provenance_at keygen' -l profile -x -d 'Add another key, for repositories that choose it'
+complete -c git-provenance -n '__git_provenance_at keygen' -l rotate -d 'Replace the key of an existing config or profile'
 complete -c git-provenance -n '__git_provenance_at stamp' -l print -d 'Print the stamp without storing it'
 complete -c git-provenance -n '__git_provenance_at stamp' -l force -d 'Replace an existing stamp'
 complete -c git-provenance -n '__git_provenance_at stamp' -a '(__git_provenance_refs)'

@@ -218,7 +218,7 @@ fn completes_in_bash() {
         (&[bin, "--"], "--help|--version|"),
         (
             &[bin, "keygen", "--"],
-            "--encryption|--obfuscation|--rotate|",
+            "--encryption|--obfuscation|--profile|--rotate|",
         ),
         (&[bin, "keygen", ""], ""),
         (
@@ -287,6 +287,12 @@ fn keygen_rejects_bad_arguments() {
         (&["--encryption", "rsa"], "must be pq, x25519, symmetric"),
         (&["--obfuscation", "much"], "must be full, light or none"),
         (&["--rotate"], "cannot read"),
+        (&["--profile"], "usage: keygen"),
+        (&["--profile", "a"], "cannot read"),
+        (&["--profile", ""], "letters, digits"),
+        (&["--profile", "--rotate"], "letters, digits"),
+        (&["--profile", "a b"], "letters, digits"),
+        (&["--profile", "a", "mac"], "the same for all profiles"),
     ] {
         let args = [&["keygen"], args].concat();
         assert!(fails(&env.ctx, &args).contains(message), "{args:?}");
@@ -317,9 +323,162 @@ fn stamps_with_every_encryption() {
         if reads_with_config {
             assert_eq!(json_of(&ok(&ctx, &["show"]))["user"], "tester");
         } else {
-            assert!(fails(&ctx, &["show"]).contains("no private key"));
+            assert!(ok(&ctx, &["show"]).contains("no key in identity.txt"));
         }
     }
+}
+
+/// The first line of the output of `show`, without the id of the commit.
+fn mark(shown: &str) -> &str {
+    let line = shown.lines().next().unwrap();
+    line.split_once(' ').map_or("", |(_, mark)| mark)
+}
+
+#[test]
+fn stamps_with_the_profile_of_the_repository() {
+    let mut env = Env::new();
+    for method in ["pq", "x25519", "symmetric", "none"] {
+        let args = ["keygen", "--profile", method, "--encryption", method];
+        let out = ok(&env.ctx, &args);
+        assert!(out.contains(&format!("git config provenance.profile {method}")));
+        assert!(fails(&env.ctx, &args).contains("exists already"));
+        env.git_in(env.path(""), &["init", "-q", method]);
+        env.git(method, &["config", "provenance.profile", method]);
+        env.commit(method);
+        ok(&env.at(method), &["stamp"]);
+    }
+    let config = env.config();
+    assert!(config["key"].as_str().unwrap().starts_with("symmetric:"));
+    let profiles = config["profiles"].as_object().unwrap();
+    for (name, profile) in profiles {
+        assert!(profile["key"].as_str().unwrap().starts_with(name));
+        assert!(profile.get("obf_key").is_none(), "it is shared");
+    }
+    let note = |ctx: &Ctx| ok(ctx, &["stamp", "--print"]).trim().len();
+    let repo = env.at("repo");
+    assert!(note(&env.at("pq")) > 1000 && note(&repo) < 1000);
+
+    // The variable wins; an empty one selects the default profile.
+    let mut ctx = env.at("pq");
+    let mut set = |value: &str| {
+        ctx.env
+            .insert("GIT_PROVENANCE_PROFILE".into(), value.into());
+        note(&ctx)
+    };
+    assert!(set("none") < set("x25519"));
+    assert!(set("") < 1000);
+    // A key from the environment is the only one there.
+    let mut ctx = env.at("pq");
+    let key = config["key"].as_str().unwrap();
+    ctx.env.insert("GIT_PROVENANCE_KEY".into(), key.into());
+    ctx.env
+        .insert("GIT_PROVENANCE_OBFUSCATION".into(), "none".into());
+    assert!(note(&ctx) < 1000);
+
+    // Worktrees share the choice.
+    env.git("pq", &["worktree", "add", "-q", "../linked"]);
+    assert!(note(&env.at("linked")) > 1000);
+
+    // The identity file alone reads them all, wherever `show` runs.
+    let stamps: Vec<(&str, String)> = ["pq", "x25519", "symmetric", "none"]
+        .map(|name| (name, env.note(name)))
+        .into();
+    let home = env.path("backup");
+    std::fs::create_dir(&home).unwrap();
+    let identity = |home: &Path| home.join("identity.txt");
+    std::fs::copy(identity(&env.ctx.home), identity(&home)).unwrap();
+    env.ctx.home = home;
+    env.write_config(&serde_json::json!({"key": "none", "obfuscation": "none"}));
+    for (name, stamp) in stamps {
+        let shown = ok(&env.ctx, &["decode", &stamp]);
+        assert_eq!(json_of(&shown)["user"], "tester");
+        let expected = if name == "none" {
+            "(not encrypted)"
+        } else {
+            ""
+        };
+        assert_eq!(mark(&shown), expected, "{name}");
+    }
+}
+
+#[test]
+fn an_unknown_profile_only_stops_stamps() {
+    let env = Env::new();
+    let ctx = env.at("repo");
+    ok(&ctx, &["stamp"]);
+    env.git("repo", &["config", "provenance.profile", "gone"]);
+    assert!(fails(&ctx, &["stamp", "--force"]).contains("unknown profile gone"));
+    assert_eq!(json_of(&ok(&ctx, &["show"]))["user"], "tester");
+    let args = ["keygen", "--rotate", "--profile", "gone"];
+    assert!(fails(&ctx, &args).contains("unknown profile gone"));
+}
+
+#[test]
+fn rotates_the_key_of_a_profile() {
+    let env = Env::new();
+    let mut ctx = env.at("repo");
+    let mut config = env.config();
+    // The default profile needs no `obf_key`, so the new one gets its own.
+    config["obfuscation"] = "none".into();
+    config.as_object_mut().unwrap().remove("obf_key");
+    env.write_config(&config);
+    let keygen = ["keygen", "--profile", "work", "--obfuscation", "full"];
+    ok(&ctx, &keygen);
+    env.git("repo", &["config", "provenance.profile", "work"]);
+    let old = env.config()["profiles"]["work"].clone();
+    assert_eq!(old["obf_key"].as_str().unwrap().len(), 64);
+    let mut stamps = vec![ok(&ctx, &["stamp", "--print"])];
+    let args = [
+        "keygen",
+        "--rotate",
+        "--profile",
+        "work",
+        "--encryption",
+        "x25519",
+    ];
+    ok(&ctx, &args);
+    let new = env.config();
+    for (name, value) in config.as_object().unwrap() {
+        assert_eq!(&new[name], value, "the default profile stays");
+    }
+    let work = &new["profiles"]["work"];
+    assert!(work["key"].as_str().unwrap().starts_with("x25519:"));
+    assert_eq!(work["obfuscation"], "full");
+    assert_eq!(work["obf_key"], old["obf_key"]);
+    stamps.push(ok(&ctx, &["stamp", "--print"]));
+    // The variable overrides the obfuscation of a profile, too.
+    ctx.env
+        .insert("GIT_PROVENANCE_OBFUSCATION".into(), "none".into());
+    let plain = ok(&ctx, &["stamp", "--print"]);
+    assert!(plain.starts_with('E'), "the plain header: {plain}");
+    stamps.push(plain);
+    for stamp in stamps {
+        let shown = ok(&ctx, &["decode", stamp.trim()]);
+        assert_eq!(json_of(&shown)["user"], "tester");
+    }
+}
+
+#[test]
+fn reads_the_stamps_of_another_setup() {
+    let env = Env::new();
+    let mut other = env.at("repo");
+    other.home = env.path("other");
+    ok(&other, &["keygen", "--encryption", "x25519"]);
+    let foreign = ok(&other, &["stamp", "--print"]);
+    let ctx = env.at("repo");
+    let own = ok(&ctx, &["stamp", "--print"]);
+    // One that can't be read doesn't hide the other.
+    let both = format!("{foreign}{own}");
+    let shown = ok(&ctx, &["decode", &both]);
+    assert!(shown.contains("no key in identity.txt"));
+    assert_eq!(shown.matches("\"tester\"").count(), 1);
+
+    let identity = env.ctx.home.join("identity.txt");
+    let read = |path: &Path| std::fs::read_to_string(path).unwrap();
+    let merged = read(&identity) + &read(&other.home.join("identity.txt"));
+    std::fs::write(&identity, merged).unwrap();
+    let shown = ok(&ctx, &["decode", &both]);
+    assert_eq!(shown.matches("\"tester\"").count(), 2);
 }
 
 #[test]
@@ -556,12 +715,15 @@ fn needs_the_private_key() {
     let identity = env.ctx.home.join("identity.txt");
     ok(&ctx, &["keygen", "--rotate", "--encryption", "x25519"]);
     std::fs::write(&identity, "# empty\n").unwrap();
-    assert!(fails(&ctx, &["show"]).contains("no private key in"));
+    let stamp = ok(&ctx, &["stamp", "--print"]);
+    let missing = "cannot decode the stamp: no key in identity.txt";
+    assert!(ok(&ctx, &["decode", &stamp]).contains(missing));
     std::fs::write(&identity, "x").unwrap();
-    assert!(fails(&ctx, &["show"]).contains("identity.txt: invalid key"));
+    assert!(fails(&ctx, &["decode", &stamp]).contains("identity.txt: invalid key"));
+    std::fs::write(&identity, "obf:x").unwrap();
+    assert!(fails(&ctx, &["decode", &stamp]).contains("64 hex characters"));
     std::fs::remove_file(&identity).unwrap();
-    assert!(fails(&ctx, &["show"]).contains("no private key"));
-    assert!(fails(&ctx, &["decode", "x"]).contains("no private key"));
+    assert!(ok(&ctx, &["decode", &stamp]).contains(missing));
 }
 
 #[test]

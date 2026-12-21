@@ -22,7 +22,8 @@ for setup, tests and commits apply to agents too.
 - `src/lib.rs`: `Ctx` (config directory, working directory, environment, path
   of `gh`) and the dispatch of the subcommands. Every program runs with the
   environment of the `Ctx` only, so tests control it completely.
-- `src/commands.rs`: `keygen`, `stamp`, `pre-push`, `show`, `decode`.
+- `src/keygen.rs`: `keygen`, with `--profile` and `--rotate`.
+- `src/commands.rs`: `stamp`, `pre-push`, `show`, `decode`.
 - `src/completion.rs`, `src/completions/`: `completion` and the scripts it
   prints; add new commands and flags to each script.
 - `src/payload.rs`: what a stamp records; `RECORDED_ENV` is the complete list
@@ -31,6 +32,7 @@ for setup, tests and commits apply to agents too.
 - `src/seal.rs`: the keys, padding and encryption. `src/vectors.txt` has a
   stamp of every method that has to stay readable.
 - `src/alphabet.rs`: base64 with the characters in any order.
+- `src/config.rs`: `config.json`, the environment and the profiles.
 - `src/obf.rs`: the obfuscation layer. In `full`, every parameter comes from
   the key; nothing about the layout of a stamp may be fixed in the code.
 - `src/github.rs`: the notes of a pull request, read through `gh`.

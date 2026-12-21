@@ -93,7 +93,50 @@ git-provenance keygen --rotate --encryption x25519
 
 This writes a new key into `config.json` and keeps everything you don't name: obfuscation, host label, notes ref and token. The old key stays in `identity.txt`, so this machine still reads the stamps written before. Copy the new `config.json` to the other machines afterwards, and update `GIT_PROVENANCE_KEY` where you use environment variables: until then, those machines and sessions that are still running write stamps with the old key. Without `--encryption` it replaces the key and keeps the method, for example after a key was leaked. Stamps that were already pushed stay readable with the leaked key.
 
+`--rotate --profile <name>` does the same for the key of a [profile](#different-methods-per-project).
+
 To change only the obfuscation, set `obfuscation` in `config.json` on every machine. If there is no `obf_key` yet, because it was `none` from the start, run `keygen --rotate --obfuscation light` instead, which creates one, and distribute the new `config.json`. Stamps of every level stay readable as long as `obf_key` stays the same.
+
+### Different methods per project
+
+`config.json` can hold several keys: the default one, and named profiles for repositories that need something else.
+
+```sh
+git-provenance keygen --profile secret --encryption pq   # add a profile
+git config provenance.profile secret                     # use it in this repository
+```
+
+The choice is stored in `.git/config`. It applies to all worktrees of the clone and is not pushed, so a repository you clone can't change how your stamps are encrypted. For all repositories below a directory, put it into a file that your `~/.gitconfig` includes:
+
+```ini
+[includeIf "gitdir:~/Code/work/"]
+  path = ~/.gitconfig-work      # contains: [provenance] profile = secret
+```
+
+`GIT_PROVENANCE_PROFILE` overrides the git config; an empty value selects the default key. If the profile is missing in `config.json`, `stamp` fails instead of using the default key, which may protect less. With `GIT_PROVENANCE_KEY` there are no profiles: choose the method per environment there.
+
+In `config.json` a profile has its own `key` and, if they differ from the default, `obfuscation` and `obf_key`. Everything else is shared:
+
+```json
+{
+  "key": "symmetric:...",
+  "obfuscation": "light",
+  "obf_key": "...",
+  "profiles": {
+    "secret": { "key": "pq:..." }
+  }
+}
+```
+
+When you copy `config.json` to another machine, remove the profiles it does not need. The key of a `symmetric` one reads stamps.
+
+### Which stamps can be read
+
+`show` and `decode` need no setting: they try every key of `identity.txt` and `config.json`, with all methods and obfuscation levels. This covers all profiles and the keys that `--rotate` replaced.
+
+To read the stamps of a separate setup, one with its own `keygen`, append its `identity.txt` to yours. The file also contains the `obf_key`, as a line `obf:...`, so it is all you need to read stamps.
+
+Stamps without encryption are always read and marked `(not encrypted)`. Everyone who can push notes can forge them.
 
 ## Install
 
@@ -132,7 +175,7 @@ git-provenance keygen mac
 
 This creates `~/.config/git-provenance/`:
 
-- `identity.txt`: the keys that read stamps. Keep it on this machine only, and back it up: without it, existing stamps can't be read.
+- `identity.txt`: everything that is needed to read stamps. Keep it on this machine only, and back it up: without it, existing stamps can't be read.
 - `config.json`: the key that writes stamps (`key`), the obfuscation (`obfuscation`, `obf_key`) and the host label. With the default encryption `symmetric`, its key also reads stamps, so keep this file secret, too.
 
 Add `--encryption` and `--obfuscation` to choose [other methods](#encryption), for example `keygen mac --encryption pq --obfuscation full`.
