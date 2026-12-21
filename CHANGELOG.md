@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.0](https://github.com/udondan/git-provenance/compare/v0.3.3...v1.0.0) (2026-12-21)
+
+
+### Documentation
+
+* explain resuming cloud sessions and where Codex environments are ([#50](https://github.com/udondan/git-provenance/issues/50)) ([3339b65](https://github.com/udondan/git-provenance/commit/3339b6501454fcee6ea0dcbf6bb56c18080881a2))
+
 ## [0.3.3](https://github.com/udondan/git-provenance/compare/v0.3.2...v0.3.3) (2026-12-21)
 
 
