@@ -1,6 +1,6 @@
 [package]
 name = "git-provenance"
-version = "0.2.3"
+version = "0.3.0"
 edition = "2024"
 description = "Hidden, encrypted provenance stamps for git commits: which machine, path, worktree, AI agent session or automation created them"
 license = "Apache-2.0"
