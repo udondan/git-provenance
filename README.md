@@ -91,9 +91,9 @@ Inside out:
 git-provenance keygen --rotate --encryption x25519
 ```
 
-This writes a new key into `config.json` and keeps everything you don't name: obfuscation, host label, notes ref and token. The old key stays in `identity.txt`, so this machine still reads the stamps written before. Copy the new `config.json` to the other machines afterwards. Without `--encryption` it replaces the key and keeps the method, for example after a key was leaked. Stamps that were already pushed stay readable with the leaked key.
+This writes a new key into `config.json` and keeps everything you don't name: obfuscation, host label, notes ref and token. The old key stays in `identity.txt`, so this machine still reads the stamps written before. Copy the new `config.json` to the other machines afterwards, and update `GIT_PROVENANCE_KEY` where you use environment variables: until then, those machines and sessions that are still running write stamps with the old key. Without `--encryption` it replaces the key and keeps the method, for example after a key was leaked. Stamps that were already pushed stay readable with the leaked key.
 
-To change only the obfuscation, set `obfuscation` in `config.json` on every machine. Stamps of every level stay readable as long as `obf_key` stays the same.
+To change only the obfuscation, set `obfuscation` in `config.json` on every machine. If there is no `obf_key` yet, because it was `none` from the start, run `keygen --rotate --obfuscation light` instead, which creates one, and distribute the new `config.json`. Stamps of every level stay readable as long as `obf_key` stays the same.
 
 ## Install
 

@@ -9,21 +9,24 @@ use crate::{Ctx, Result, content, ensure, github, pack, payload, seal};
 
 const KEYGEN_USAGE: &str = "usage: keygen [host-label] [--encryption pq|x25519|symmetric|none] [--obfuscation full|light|none] [--rotate]";
 
-/// Appends to or creates a file that only the user can read.
-fn write_private(path: &Path, text: &str, append: bool) -> Result<()> {
+/// Writes a file that only the user can read. It replaces an existing one
+/// only once everything is written, so a failure leaves that intact.
+fn write_private(path: &Path, text: &str) -> Result<()> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    // Keeps a symlink, for example into a repository with dotfiles.
+    let path = std::fs::canonicalize(path).unwrap_or(path.to_path_buf());
+    let new = path.with_extension("new");
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
-        .append(append)
+        .truncate(true)
         .mode(0o600)
-        .open(path)?;
-    // The file may exist with other permissions.
+        .open(&new)?;
+    // A file left behind may have other permissions.
     file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    if !append {
-        file.set_len(0)?;
-    }
-    Ok(file.write_all(text.as_bytes())?)
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    Ok(std::fs::rename(&new, &path)?)
 }
 
 /// `keygen [host-label] [--encryption …] [--obfuscation …] [--rotate]`:
@@ -74,25 +77,23 @@ pub fn keygen(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
     }
 
     std::fs::create_dir_all(&ctx.home)?;
-    let known = std::fs::read_to_string(&identity_path).unwrap_or_default();
-    // Starts a new line, in case the last one has no end.
-    let mut identity = String::from(if known.is_empty() {
-        "# git-provenance keys that read stamps - keep them private\n"
+    let mut identity = if identity_path.exists() {
+        std::fs::read_to_string(&identity_path)?
     } else {
-        "\n"
-    });
+        "# git-provenance keys that read stamps - keep them private".into()
+    };
     // The old key may only be in the config, on a machine that got a copy.
     let old_key = old_key.filter(|key| key.method.shared());
     for key in old_key.iter().chain([&read_key]) {
         let key = key.to_text();
-        if !known.lines().any(|line| line.trim() == key) {
-            identity += &(key + "\n");
+        if !identity.lines().any(|line| line.trim() == key) {
+            identity = format!("{}\n{key}\n", identity.trim_end());
         }
     }
     // First the key, so that no stamp is written that it can't read.
-    write_private(&identity_path, &identity, true)?;
+    write_private(&identity_path, &identity)?;
     let text = serde_json::to_string_pretty(&config)? + "\n";
-    write_private(&config_path, &text, false)?;
+    write_private(&config_path, &text)?;
     writeln!(out, "wrote {}", identity_path.display())?;
     writeln!(out, "wrote {}", config_path.display())?;
     let note = match method {

@@ -365,6 +365,29 @@ fn rotates_the_key() {
 }
 
 #[test]
+fn a_failed_rotation_keeps_the_config() {
+    let env = Env::new();
+    let ctx = env.at("repo");
+    let stamp = ok(&ctx, &["stamp", "--print"]);
+    let config = env.config();
+    // The new config can't be written here.
+    let blocked = env.ctx.home.join("config.new");
+    std::fs::create_dir(&blocked).unwrap();
+    fails(&ctx, &["keygen", "--rotate"]);
+    assert_eq!(env.config(), config);
+    ok(&ctx, &["decode", stamp.trim()]);
+    std::fs::remove_dir(&blocked).unwrap();
+
+    // A symlinked config stays one.
+    let (link, target) = (env.ctx.home.join("config.json"), env.path("dotfile.json"));
+    std::fs::rename(&link, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    ok(&ctx, &["keygen", "--rotate"]);
+    assert!(link.is_symlink());
+    assert_ne!(env.config(), config);
+}
+
+#[test]
 fn explains_the_upgrade_from_0_2() {
     let env = Env::new();
     let mut ctx = env.at("repo");
