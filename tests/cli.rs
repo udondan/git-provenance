@@ -566,6 +566,10 @@ fn stamps_and_shows_a_commit() {
     let mut with_env = ctx.clone();
     for (k, v) in [
         ("CLAUDE_CODE_SESSION_ID", "session-1"),
+        // Codex, started by Claude Code: both sessions are recorded.
+        ("CODEX_THREAD_ID", "01a297be-8f19-7e83-9e8e-10eeacd4d403"),
+        ("CODEX_SANDBOX", "seatbelt"),
+        ("CODEX_ACCESS_TOKEN", "must-not-leak"),
         ("GIT_PROVENANCE_INITIATOR", "o/r#1"),
         ("SSH_CONNECTION", "1.2.3.4 1 5.6.7.8 22"),
         ("SECRET_TOKEN", "must-not-leak"),
@@ -589,9 +593,15 @@ fn stamps_and_shows_a_commit() {
             .to_string()
     );
     assert_eq!(shown["env"]["CLAUDE_CODE_SESSION_ID"], "session-1");
+    assert_eq!(
+        shown["env"]["CODEX_THREAD_ID"],
+        "01a297be-8f19-7e83-9e8e-10eeacd4d403"
+    );
+    assert_eq!(shown["env"]["CODEX_SANDBOX"], "seatbelt");
     assert_eq!(shown["env"]["GIT_PROVENANCE_INITIATOR"], "o/r#1");
     assert_eq!(shown["env"]["SSH"], true);
     assert!(shown["env"].get("SECRET_TOKEN").is_none());
+    assert!(shown["env"].get("CODEX_ACCESS_TOKEN").is_none());
     assert!(shown.get("worktree").is_none());
     assert_ne!(shown["procs"], serde_json::json!([]));
 

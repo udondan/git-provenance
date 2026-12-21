@@ -41,6 +41,7 @@ Recorded environment variables, if set:
 - `GIT_PROVENANCE_TRIGGER`: set this in automations, e.g. `automation:hourly-deps`
 - `GIT_PROVENANCE_INITIATOR`: set this when one session fans out work to other repositories, e.g. `owner/repo#123`. The stamps of the follow-up PRs then point back to the PR that started it.
 - `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_SESSION_ATTENDED` (`0` when nobody watches the session, as in automations), `CLAUDE_CODE_CHILD_SESSION`: set by Claude Code. With the session ID and `path` you can resume the session: `cd <path> && claude --resume <id>`.
+- `CODEX_THREAD_ID`, `CODEX_SANDBOX` (set when the commit was made inside the sandbox): set by Codex. Resume the session with `cd <path> && codex resume <CODEX_THREAD_ID>`.
 - `TERM_PROGRAM`, and whether the commit was made over SSH.
 
 No other environment variables and no process arguments are recorded, so secrets don't end up in stamps.
@@ -261,6 +262,15 @@ Both never fail, so a missing binary or config never blocks a commit or push. Er
 A rebase that `notes.rewriteRef` does not see, such as *Update branch* on GitHub, gives a commit a new id. `stamp` therefore also files the stamp under the patch id of the commit, and `show` falls back to it, so a rebased commit with the same changes still shows its stamp. Commits without changes have no patch id.
 
 Note that a global `core.hooksPath` hides the hooks in `.git/hooks` of each repository; call them from your global hooks if you need them. Repositories that set their own `core.hooksPath` (husky, lefthook) don't run the global hooks at all.
+
+### Codex
+
+Commits of the [Codex](https://learn.chatgpt.com/codex) CLI run the hooks from step 3 as well, without extra setup.
+
+- The sandbox `workspace-write` protects `.git`, so Codex can't commit in it unless you approve the command or make `.git` writable. That is independent of git-provenance.
+- Pushing needs network access, for the notes as well as for the branch.
+- On macOS the sandbox blocks `ps`, so `procs` is empty for commits made inside it. `CODEX_THREAD_ID` still identifies the session.
+- When Claude Code starts Codex, the stamp has the sessions of both.
 
 ### Claude Code in the cloud
 
