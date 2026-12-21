@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 
 use crate::config::Config;
 use crate::seal::{Keyring, Method};
-use crate::{Ctx, Result, content, ensure, github, payload, seal};
+use crate::{Ctx, Result, content, ensure, github, notes, payload, seal};
 
 /// `stamp [rev] [--print] [--force]`: attaches a stamp to a commit, `HEAD` by
 /// default. A commit that has one already keeps it, unless `--force`: amend
@@ -165,59 +165,26 @@ pub fn show(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
     let name = config.notes_ref();
     let target = args.first().map_or("HEAD", String::as_str);
 
-    if let Some((repo, number)) = github::parse_pr(target) {
-        let notes = github::pr_notes(ctx, &repo, &number, name)?;
-        ensure(
-            notes.iter().any(|(_, note)| note.is_some()),
-            "no stamps in this pull request",
-        )?;
-        for (commit, note) in notes {
-            match note {
-                Some(note) => print_note(&keys, &commit, &note, out)?,
-                None => writeln!(out, "{commit}: no stamp\n")?,
-            }
+    let Some((repo, number)) = github::parse_pr(target) else {
+        let commit = ctx.git(&["rev-parse", target]).ok_or("unknown revision")?;
+        for (label, note) in notes::of_commits(ctx, name, &[&commit]) {
+            let note = note.ok_or_else(|| format!("{commit}: no stamp"))?;
+            print_note(&keys, &label, &note, out)?;
         }
         return Ok(());
-    }
-
-    let commit = ctx.git(&["rev-parse", target]).ok_or("unknown revision")?;
-    // The note of `id` in `notes_ref`, read from the list of the notes: the
-    // blob of a patch key may not exist here.
-    let find = |notes_ref: &str, id: &str| {
-        let list = ctx.git(&["notes", &format!("--ref={notes_ref}"), "list"])?;
-        let blob = list
-            .lines()
-            .find_map(|l| l.split_once(' ').filter(|(_, o)| *o == id).map(|(n, _)| n))?;
-        ctx.git(&["cat-file", "-p", blob])
     };
-    let remote = format!("{name}-remote");
-    let note = find(name, &commit).map(|note| (note, "")).or_else(|| {
-        // The stamp of the commit itself may be on the remote only; it wins
-        // over one found by the changes, which a rebase keeps.
-        let fetched = ctx
-            .git(&[
-                "fetch",
-                "-q",
-                "origin",
-                &format!("+refs/notes/{name}:refs/notes/{remote}"),
-            ])
-            .is_some();
-        let refs = if fetched {
-            vec![name, remote.as_str()]
-        } else {
-            vec![name]
-        };
-        refs.iter()
-            .find_map(|r| find(r, &commit))
-            .map(|note| (note, ""))
-            .or_else(|| {
-                let key = content::key_of_commit(ctx, &commit, false)?;
-                let note = refs.iter().find_map(|r| find(r, &key))?;
-                Some((note, content::MATCHED))
-            })
-    });
-    let (note, label) = note.ok_or_else(|| format!("{commit}: no stamp"))?;
-    print_note(&keys, &format!("{commit}{label}"), &note, out)
+    let notes = github::pr_notes(ctx, &repo, &number, name)?;
+    ensure(
+        notes.iter().any(|(_, note)| note.is_some()),
+        "no stamps in this pull request",
+    )?;
+    for (commit, note) in notes {
+        match note {
+            Some(note) => print_note(&keys, &commit, &note, out)?,
+            None => writeln!(out, "{commit}: no stamp\n")?,
+        }
+    }
+    Ok(())
 }
 
 /// `decode [stamp]`: decrypts a raw stamp from the argument or stdin.

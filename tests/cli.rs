@@ -39,6 +39,8 @@ impl Env {
             gh: "gh".into(),
             // Nothing listens here: tests never reach GitHub.
             api: "http://127.0.0.1:9".into(),
+            // Runs the program and comes back.
+            replace: |program| program.status().map(|_| ()),
         };
         let env = Env { dir, ctx };
         ok(&env.ctx, &["keygen", "test-box"]);
@@ -212,7 +214,7 @@ fn completes_in_bash() {
     for (words, expected) in [
         (
             &[bin, ""][..],
-            "keygen|stamp|pre-push|show|decode|completion|",
+            "keygen|stamp|pre-push|show|resume|decode|completion|",
         ),
         (&[bin, "s"], "stamp|show|"),
         (&[bin, "--"], "--help|--version|"),
@@ -230,6 +232,8 @@ fn completes_in_bash() {
         (&[bin, "stamp", "--print", "H"], "HEAD|"),
         (&[bin, "show", "fea"], "feature|"),
         (&[bin, "show", "HEAD", ""], ""),
+        (&[bin, "resume", "--"], "--print|"),
+        (&[bin, "resume", "fea"], "feature|"),
         (&[bin, "pre-push", ""], "origin|"),
         (&[bin, "completion", ""], "bash|zsh|fish|"),
         (&[bin, "decode", ""], ""),
@@ -1536,4 +1540,353 @@ fn follows_the_redirects_of_a_renamed_repository() {
     let list = ["notes", "--ref=meta", "list"];
     assert_eq!(env.git("remote.git", &list), env.git("repo", &list));
     assert_eq!(api.count("POST"), 6);
+}
+
+/// An `Env` with agents that write their directory and arguments to `started`.
+struct Agents {
+    env: Env,
+}
+
+const CLAUDE: (&str, &str) = ("CLAUDE_CODE_SESSION_ID", "3f0c9a52-7d1e");
+const CLAUDE_CLOUD: (&str, &str) = ("CLAUDE_CODE_REMOTE_SESSION_ID", "cse_01HJ");
+const CODEX: (&str, &str) = ("CODEX_THREAD_ID", "01a297df-5c3e");
+
+impl Agents {
+    fn new() -> Self {
+        let mut env = Env::new();
+        let bin = env.path("bin");
+        std::fs::create_dir(&bin).unwrap();
+        for (name, script) in [
+            ("claude", "echo \"$PWD: claude $*\" >> \"$HOME/started\""),
+            ("codex", "echo \"$PWD: codex $*\" >> \"$HOME/started\""),
+            ("hostname", "echo \"${FAKE_HOSTNAME-box.local}\""),
+        ] {
+            std::fs::rename(fake_gh(&bin, script), bin.join(name)).unwrap();
+        }
+        let path = format!("{}:{}", bin.display(), env.ctx.env["PATH"]);
+        env.ctx.env.insert("PATH".into(), path);
+        env.git("repo", &["checkout", "-q", "-b", "feature"]);
+        Agents { env }
+    }
+
+    fn with(&self, sub: &str, vars: &[(&str, &str)]) -> Ctx {
+        let mut ctx = self.env.at(sub);
+        let vars = vars.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+        ctx.env.extend(vars);
+        ctx
+    }
+
+    /// A stamped commit made with these variables.
+    fn commit(&self, sub: &str, vars: &[(&str, &str)]) {
+        self.env.commit(sub);
+        ok(&self.with(sub, vars), &["stamp"]);
+    }
+
+    /// Runs `resume`: exit code, stdout, stderr and what was started.
+    fn resume(&self, sub: &str, args: &[&str]) -> (i32, String, String, String) {
+        let (code, out, err) = exec(&self.env.at(sub), &[&["resume"], args].concat(), "");
+        let log = self.env.path("started");
+        let started = std::fs::read_to_string(&log).unwrap_or_default();
+        let _ = std::fs::remove_file(log);
+        (code, out, err, started)
+    }
+
+    /// Leaves only git and the fake programs in the `PATH`.
+    fn hide_real_agents(&mut self) {
+        let bin = self.env.path("bin");
+        let git = Command::new("sh")
+            .args(["-c", "command -v git"])
+            .env("PATH", &self.env.ctx.env["PATH"])
+            .output();
+        let git = String::from_utf8(git.unwrap().stdout).unwrap();
+        std::os::unix::fs::symlink(git.trim(), bin.join("git")).unwrap();
+        let path = bin.display().to_string();
+        self.env.ctx.env.insert("PATH".into(), path);
+    }
+
+    /// The directory as git and the agents print it.
+    fn real(&self, sub: &str) -> String {
+        let path = self.env.path(sub).canonicalize().unwrap();
+        path.display().to_string()
+    }
+}
+
+#[test]
+fn resumes_the_session_of_a_branch() {
+    let agents = Agents::new();
+    let env = &agents.env;
+    let dir = agents.real("repo");
+    agents.commit("repo", &[CLAUDE, CODEX]);
+    // The tip has no session, and one commit no stamp at all.
+    agents.commit("repo", &[]);
+    env.commit("repo");
+    let command = format!("cd {dir} && claude --resume {}\n", CLAUDE.1);
+    let started = format!("{dir}: claude --resume {}\n", CLAUDE.1);
+    for args in [&[][..], &["feature"], &["HEAD"], &["HEAD~2"]] {
+        let result = agents.resume("repo", args);
+        assert_eq!(
+            result,
+            (0, String::new(), command.clone(), started.clone()),
+            "{args:?}"
+        );
+    }
+    let (code, out, err, started) = agents.resume("repo", &["--print", "feature"]);
+    assert_eq!(
+        (code, out, err, started),
+        (0, command, String::new(), String::new())
+    );
+
+    // A single commit is only itself, and main has no session.
+    for target in ["HEAD~1", "main"] {
+        let (code, _, err, _) = agents.resume("repo", &[target]);
+        assert_eq!(code, 1);
+        assert!(err.contains(&format!("{target}: no agent session found")));
+    }
+
+    // Without a known default branch, it looks at the last commits.
+    env.git("repo", &["branch", "-q", "-m", "main", "trunk"]);
+    let (code, _, err, _) = agents.resume("repo", &["feature"]);
+    assert_eq!(code, 0, "{err}");
+    env.git("repo", &["branch", "-q", "-m", "trunk", "main"]);
+
+    // The newest session wins. Codex on its own has its own session.
+    env.git("repo", &["checkout", "-q", "-b", "codex", "main"]);
+    // Its own message: in the same second, the commit would else be the one
+    // of the other branch.
+    env.git("repo", &["commit", "-q", "--allow-empty", "-m", "codex"]);
+    agents.commit("repo", &[CLAUDE]);
+    agents.commit("repo", &[CODEX]);
+    let (_, _, _, started) = agents.resume("repo", &[]);
+    assert_eq!(started, format!("{dir}: codex resume {}\n", CODEX.1));
+}
+
+#[test]
+fn resumes_a_branch_of_the_remote() {
+    let agents = Agents::new();
+    let env = &agents.env;
+    env.git_in(env.path(""), &["init", "-q", "--bare", "remote.git"]);
+    env.git("repo", &["remote", "add", "origin", "../remote.git"]);
+    agents.commit("repo", &[CLAUDE]);
+    env.git("repo", &["push", "-q", "origin", "main", "feature"]);
+    ok(&env.at("repo"), &["pre-push", "origin"]);
+    env.git_in(env.path(""), &["clone", "-q", "remote.git", "clone"]);
+    let (code, _, err, started) = agents.resume("clone", &["feature"]);
+    assert_eq!(code, 0, "{err}");
+    let dir = agents.real("repo");
+    assert_eq!(started, format!("{dir}: claude --resume {}\n", CLAUDE.1));
+}
+
+#[test]
+fn resumes_the_session_of_a_pull_request() {
+    use base64::Engine;
+    let agents = Agents::new();
+    let env = &agents.env;
+    agents.commit("repo", &[CLAUDE]);
+    let commit = env.git("repo", &["rev-parse", "HEAD"]);
+    let note = base64::engine::general_purpose::STANDARD.encode(env.note("repo"));
+    let gh = fake_gh(
+        &env.path(""),
+        &format!(
+            r#"case "$*" in
+  "pr view 12 "*) echo {commit} ;;
+  *git/ref/notes*) echo notescommit ;;
+  *git/commits*) echo treesha ;;
+  *git/trees*) echo '{{"tree":[{{"type":"blob","path":"{commit}","sha":"b"}}]}}' ;;
+  *git/blobs*) echo {note} ;;
+  *) exit 1 ;;
+esac"#
+        ),
+    );
+    let ctx = Ctx {
+        gh,
+        ..env.ctx.clone()
+    };
+    let out = ok(&ctx, &["resume", "--print", "o/r#12"]);
+    assert!(out.ends_with(&format!("claude --resume {}\n", CLAUDE.1)));
+    assert!(fails(&ctx, &["resume", "o/r#13"]).contains("cannot read the pull request"));
+}
+
+#[test]
+fn resumes_in_the_main_checkout_without_the_worktree() {
+    let agents = Agents::new();
+    let env = &agents.env;
+    env.git(
+        "repo",
+        &["worktree", "add", "-q", "-b", "fix", "../my tree"],
+    );
+    agents.commit("my tree", &[CLAUDE]);
+    let (tree, repo) = (agents.real("my tree"), agents.real("repo"));
+    let (_, out, err, _) = agents.resume("repo", &["fix", "--print"]);
+    assert!(out.starts_with(&format!("cd '{tree}' && claude")), "{out}");
+    assert_eq!(err, "");
+
+    env.git("repo", &["worktree", "remove", "../my tree"]);
+    let (code, _, err, started) = agents.resume("repo", &["fix"]);
+    assert_eq!(code, 0);
+    assert!(err.contains(&format!("{tree} is gone, using {repo}")));
+    assert!(err.contains(&format!("branch fix, but {repo} has feature checked out")));
+    assert_eq!(started, format!("{repo}: claude --resume {}\n", CLAUDE.1));
+
+    env.git("repo", &["checkout", "-q", "--detach"]);
+    let (_, _, err, _) = agents.resume("repo", &["fix"]);
+    assert!(err.contains("has no branch checked out"));
+
+    // Nothing is left of a repository that moved.
+    env.git_in(env.path(""), &["clone", "-q", "repo", "moved"]);
+    env.git(
+        "moved",
+        &["fetch", "-q", "origin", "refs/notes/meta:refs/notes/meta"],
+    );
+    std::fs::rename(env.path("repo"), env.path("elsewhere")).unwrap();
+    let (code, out, err, started) = agents.resume("moved", &["fix"]);
+    assert_eq!((code, started.as_str()), (1, ""));
+    assert!(out.contains("claude --resume"));
+    assert!(err.contains(&format!("{tree} does not exist any more")));
+}
+
+#[test]
+fn resumes_only_on_the_machine_of_the_session() {
+    let agents = Agents::new();
+    let server = [
+        CLAUDE,
+        ("GIT_PROVENANCE_HOST_LABEL", "server"),
+        ("FAKE_HOSTNAME", "server.local"),
+    ];
+    agents.commit("repo", &server);
+    let command = format!(
+        "cd {} && claude --resume {}\n",
+        agents.real("repo"),
+        CLAUDE.1
+    );
+    let (code, out, err, started) = agents.resume("repo", &[]);
+    assert_eq!((code, &out, started.as_str()), (1, &command, ""));
+    assert!(err.contains("the session ran on server: run this there"));
+    let (code, out, err, _) = agents.resume("repo", &["--print"]);
+    assert_eq!((code, &out), (0, &command));
+    assert_eq!(err, "the session ran on server: run this there\n");
+
+    // The label may have changed since: the host name is enough.
+    agents.commit("repo", &[CLAUDE, ("GIT_PROVENANCE_HOST_LABEL", "old")]);
+    let (code, _, err, _) = agents.resume("repo", &["HEAD~0"]);
+    assert_eq!(code, 0, "{err}");
+}
+
+#[test]
+fn resumes_sessions_in_the_cloud() {
+    let agents = Agents::new();
+    let env = &agents.env;
+    let url = "https://github.com/example/shop.git";
+    env.git("repo", &["remote", "add", "origin", url]);
+    std::fs::write(env.path("repo/a.txt"), "a").unwrap();
+    env.git("repo", &["add", "a.txt"]);
+    agents.commit("repo", &[CLAUDE, CLAUDE_CLOUD]);
+    let link = "in the browser: https://claude.ai/code/session_01HJ\n";
+    let command = "claude --teleport session_01HJ\n";
+    let dir = agents.real("repo");
+    let (code, out, err, started) = agents.resume("repo", &["HEAD~0"]);
+    assert_eq!((code, out.as_str()), (0, ""));
+    assert_eq!(err, format!("{link}{command}"));
+    assert_eq!(started, format!("{dir}: {command}"));
+
+    // Teleport needs a clean checkout of the same repository.
+    std::fs::write(env.path("repo/a.txt"), "b").unwrap();
+    let (code, out, err, started) = agents.resume("repo", &["HEAD~0"]);
+    assert_eq!((code, out.as_str(), started.as_str()), (1, command, ""));
+    assert!(err.starts_with(link));
+    assert!(err.contains("commit or stash the changes"));
+    env.git(
+        "repo",
+        &["remote", "set-url", "origin", "git@github.com:o/r.git"],
+    );
+    let (code, _, err, _) = agents.resume("repo", &["HEAD~0"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("run this in a clone of example/shop"));
+
+    // Codex in the cloud needs no checkout.
+    agents.commit(
+        "repo",
+        &[CODEX, ("GIT_PROVENANCE_HOST_LABEL", "codex-cloud")],
+    );
+    let (code, _, _, started) = agents.resume("repo", &["HEAD~0"]);
+    assert_eq!(code, 0);
+    assert_eq!(
+        started,
+        format!("{dir}: codex resume --cloud {}\n", CODEX.1)
+    );
+}
+
+#[test]
+fn resume_reports_errors() {
+    let mut agents = Agents::new();
+    for args in [&["a", "b"][..], &["--nope"]] {
+        let (code, _, err, _) = agents.resume("repo", args);
+        assert_eq!(code, 1);
+        assert!(err.contains("usage: resume"));
+    }
+    let (_, _, err, _) = agents.resume("repo", &["nope"]);
+    assert!(err.contains("unknown revision nope"));
+
+    // An option in place of an ID never reaches the agent.
+    for id in ["--dangerous", "a;b", ""] {
+        agents.commit("repo", &[("CLAUDE_CODE_SESSION_ID", id)]);
+        let (code, _, err, started) = agents.resume("repo", &["HEAD~0"]);
+        assert_eq!((code, started.as_str()), (1, ""), "{id}");
+        assert!(err.contains("no agent session found"));
+    }
+
+    agents.env.commit("repo");
+    agents
+        .env
+        .git("repo", &["notes", "--ref=meta", "add", "-m", "junk"]);
+    let (_, _, err, _) = agents.resume("repo", &["HEAD~0"]);
+    assert!(err.contains("cannot decode the stamp"));
+
+    // Anyone can write an unencrypted stamp.
+    agents.env.ctx.home = agents.env.path("open");
+    ok(&agents.env.ctx, &["keygen", "--encryption", "none"]);
+    agents.commit("repo", &[CLAUDE]);
+    let (code, _, err, _) = agents.resume("repo", &["HEAD~0"]);
+    assert_eq!(code, 0);
+    assert!(err.contains("not encrypted: everyone who can push can forge it"));
+
+    agents.commit("repo", &[CODEX]);
+    std::fs::remove_file(agents.env.path("bin/codex")).unwrap();
+    agents.hide_real_agents();
+    let (code, _, err, _) = agents.resume("repo", &["HEAD~0"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("codex: "), "{err}");
+}
+
+#[test]
+fn resume_hands_the_terminal_to_the_agent() {
+    let mut agents = Agents::new();
+    agents.hide_real_agents();
+    agents.commit("repo", &[CLAUDE]);
+    let resume = || {
+        Command::new(env!("CARGO_BIN_EXE_git-provenance"))
+            .arg("resume")
+            .current_dir(agents.env.path("repo"))
+            .env_clear()
+            .envs(&agents.env.ctx.env)
+            // Keeps the coverage measurement of the binary.
+            .envs(
+                std::env::vars()
+                    .filter(|(k, _)| k.starts_with("LLVM_") || k.starts_with("CARGO_LLVM_COV")),
+            )
+            .env("GIT_PROVENANCE_HOME", &agents.env.ctx.home)
+            .output()
+            .unwrap()
+    };
+    // The exit code is the one of the agent.
+    let claude = agents.env.path("bin/claude");
+    std::fs::write(&claude, "#!/bin/sh\necho \"$*\"\nexit 7\n").unwrap();
+    let out = resume();
+    assert_eq!(out.status.code(), Some(7));
+    let args = format!("--resume {}\n", CLAUDE.1);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), args);
+
+    std::fs::remove_file(&claude).unwrap();
+    let out = resume();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("claude: "));
 }

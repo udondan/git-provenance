@@ -41,7 +41,7 @@ _git_provenance() {
 		if [[ $cur == -* ]]; then
 			__git_provenance_reply < <(printf '%s\n' --help --version)
 		else
-			__git_provenance_reply < <(printf '%s\n' keygen stamp pre-push show decode completion)
+			__git_provenance_reply < <(printf '%s\n' keygen stamp pre-push show resume decode completion)
 		fi
 		return 0
 	fi
@@ -59,6 +59,13 @@ _git_provenance() {
 	stamp)
 		if [[ $cur == -* ]]; then
 			__git_provenance_reply < <(printf '%s\n' --print --force)
+		else
+			__git_provenance_reply < <(__git_provenance_refs)
+		fi
+		;;
+	resume)
+		if [[ $cur == -* ]]; then
+			__git_provenance_reply < <(printf '%s\n' --print)
 		else
 			__git_provenance_reply < <(__git_provenance_refs)
 		fi

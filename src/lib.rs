@@ -12,14 +12,17 @@ mod config;
 mod content;
 mod github;
 mod keygen;
+mod notes;
 mod obf;
 mod pack;
 mod payload;
+mod resume;
 mod seal;
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -39,6 +42,8 @@ pub struct Ctx {
     pub gh: String,
     /// Base URL of the GitHub API.
     pub api: String,
+    /// Runs a program in place of this one; returns only if that fails.
+    pub replace: fn(&mut Command) -> std::io::Result<()>,
 }
 
 impl Ctx {
@@ -58,6 +63,7 @@ impl Ctx {
             env,
             gh: "gh".into(),
             api: "https://api.github.com".into(),
+            replace: |program| Err(program.exec()),
         }
     }
 
@@ -125,6 +131,8 @@ pub const USAGE: &str = "git-provenance <command>
   stamp [rev] [--print] [--force]   attach an encrypted stamp as git note (post-commit hook)
   pre-push <remote>                 merge and push the notes ref (pre-push hook)
   show [rev|PR URL|owner/repo#N]    decrypt the stamps of a commit or pull request
+  resume [rev|PR URL|owner/repo#N]  continue the agent session that made a branch or pull request
+    --print                         only print the command
   decode [stamp]                    decrypt a raw stamp, from the argument or stdin
   completion [bash|zsh|fish]        print the completion script of a shell, by default of $SHELL
 
@@ -146,6 +154,7 @@ pub fn run(
         Some("stamp") => commands::stamp(ctx, rest, out),
         Some("pre-push") => commands::pre_push(ctx, rest, stdin),
         Some("show") => commands::show(ctx, rest, out),
+        Some("resume") => resume::resume(ctx, rest, out, err),
         Some("decode") => commands::decode(ctx, rest, stdin, out),
         Some("completion") => completion::completion(ctx, rest, out),
         Some("--help" | "-h") => writeln!(out, "{USAGE}").map_err(Into::into),
