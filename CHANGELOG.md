@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.0](https://github.com/udondan/git-provenance/compare/v0.2.3...v0.3.0) (2026-12-21)
+
+
+### ⚠ BREAKING CHANGES
+
+* Stamps and keys of version 0.2 and older can't be read. Run `keygen` again and distribute the new config.json. The environment variable GIT_PROVENANCE_RECIPIENT is replaced by GIT_PROVENANCE_KEY.
+
+### Features
+
+* compact stamps with selectable encryption and obfuscation ([#34](https://github.com/udondan/git-provenance/issues/34)) ([17a77fa](https://github.com/udondan/git-provenance/commit/17a77fa8c238ec952c461a4e48a5cdd0d8f92a7a))
+* profiles for different encryption per project ([#36](https://github.com/udondan/git-provenance/issues/36)) ([381a515](https://github.com/udondan/git-provenance/commit/381a515a0a481871aae5e1f9645bd5a045d42bca))
+
 ## [0.2.3](https://github.com/udondan/git-provenance/compare/v0.2.2...v0.2.3) (2026-12-20)
 
 
