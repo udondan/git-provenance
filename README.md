@@ -115,6 +115,12 @@ open https://claude.ai/code/session_01HJKLMNOPQRSTUVWXYZ
 claude --teleport session_01HJKLMNOPQRSTUVWXYZ
 ```
 
+A chat in the cloud of Codex opens from any directory:
+
+```sh
+codex resume --cloud 01a297df-5c3e-7a10-8d42-6b9f0e1c7a35
+```
+
 To do all of this in one step, add this function to your `~/.bashrc` or `~/.zshrc`. It needs [jq](https://jqlang.org):
 
 ```bash
@@ -134,6 +140,12 @@ resume-pr() (
     exit
   fi
 
+  # The same for Codex, recognized by the host label of its cloud environment.
+  if [ "$(field .host)" = codex-cloud ]; then
+    codex resume --cloud "$(field .env.CODEX_THREAD_ID)"
+    exit
+  fi
+
   # The worktree may be gone already: use the main checkout then.
   cd "$(field .path)" 2>/dev/null || cd "$(field '.main_repo // .path')" || exit
 
@@ -150,7 +162,7 @@ resume-pr() (
 resume-pr https://github.com/example/shop/pull/12
 ```
 
-A local session can be resumed only on the machine where it ran. For one in the cloud, run `resume-pr` in a clone of the repository without uncommitted changes, logged in to the claude.ai account of the session. Stamps written by version 0.3.1 or older don't have the ID of the cloud session. If Claude Code started Codex, it resumes the session of Claude Code.
+A local session can be resumed only on the machine where it ran. For a cloud session of Claude Code, run `resume-pr` in a clone of the repository without uncommitted changes, logged in to the claude.ai account of the session. Stamps written by version 0.3.1 or older don't have the ID of the cloud session. A stamp does not say whether Codex ran in the cloud, so the function goes by the host label `codex-cloud` from [the setup](#codex-in-the-cloud): change it there if you use another one. If Claude Code started Codex, it resumes the session of Claude Code.
 
 ## Encryption
 
