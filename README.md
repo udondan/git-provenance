@@ -277,7 +277,7 @@ Commits of the [Codex](https://learn.chatgpt.com/codex) CLI run the hooks from s
 Cloud sessions of [Claude Code](https://claude.ai/code) start on a fresh machine, so the binary, the hooks and the configuration come from the [cloud environment](https://code.claude.com/docs/en/cloud-environments). On your own machine Claude Code needs no extra setup: its commits run the hooks from step 3.
 
 1. On [claude.ai/code](https://claude.ai/code), open the environment selector below the message box. Select **New environment**, or the settings icon next to an existing one.
-2. Paste the content of [`claude-code-cloud-setup.sh`](https://github.com/udondan/git-provenance/blob/main/scripts/claude-code-cloud-setup.sh) into **Setup script**. It installs the newest release and global hooks that also run the hooks of the repository.
+2. Paste the content of [`cloud-setup.sh`](https://github.com/udondan/git-provenance/blob/main/scripts/cloud-setup.sh) into **Setup script**. It installs the newest release and global hooks that also run the hooks of the repository.
 3. Add these lines to **Environment variables**, with `key` and `obf_key` from the `config.json` of the machine that reads the stamps:
 
    ```sh
@@ -316,7 +316,7 @@ New chats of a [Codex cloud environment](https://learn.chatgpt.com/codex/environ
 
    ```sh
    git clone --depth 1 https://github.com/udondan/git-provenance /tmp/git-provenance
-   bash /tmp/git-provenance/scripts/claude-code-cloud-setup.sh
+   bash /tmp/git-provenance/scripts/cloud-setup.sh
    ```
 
 3. Save and publish the environment, start a new chat in it and let it push a commit to a pull request. Then check the stamp with `git-provenance show <PR URL>`. `CODEX_THREAD_ID` is the ID in the URL of the chat.
