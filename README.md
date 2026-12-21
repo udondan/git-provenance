@@ -46,6 +46,48 @@ Recorded environment variables, if set:
 
 No other environment variables and no process arguments are recorded, so secrets don't end up in stamps.
 
+### Example
+
+A commit that a Claude Code session made in a worktree. This is all that others see in the note, with the default encryption and obfuscation:
+
+```console
+$ git notes --ref=refs/notes/meta show HEAD
+u_aebgilkD_ZZGxqyYcdUYqP4FS7j2oJYNyaxgRvrsRt3AUKBcIMcaJ5Zz3m6_LDfzZyULzmtUbQYUpF_YlrRMOCrvBIsTiibcawE4SbW6VYm5UdoC9NHuLuNX4p1TdwgwxYlllkF8TZ9okxcQ3CPpSE4TlqvP-irBwvUBAKHoCwgh0ArkrjtLNVwcuZOBTKnGNjk0UeMA7adQjFKv_CHZ7ILKvGc_veKvyyUUe
+```
+
+With your key, `show` decrypts it:
+
+```console
+$ git-provenance show HEAD
+0a255a1fcc2ce909896b3627cf5d74a39ef3d7b4
+{
+  "branch": "fix/login",
+  "commit": "0a255a1fcc2ce909896b3627cf5d74a39ef3d7b4",
+  "env": {
+    "CLAUDECODE": "1",
+    "CLAUDE_CODE_ENTRYPOINT": "cli",
+    "CLAUDE_CODE_SESSION_ID": "3f0c9a52-7d1e-4b86-9c35-e2a4d8b6f017",
+    "TERM_PROGRAM": "iTerm.app"
+  },
+  "host": "mac",
+  "hostname": "janes-macbook.local",
+  "main_repo": "/Users/jane/code/shop",
+  "path": "/Users/jane/code/shop/.claude/worktrees/fix-login",
+  "procs": [
+    "git",
+    "zsh",
+    "claude"
+  ],
+  "remote": "https://github.com/example/shop.git",
+  "ts": 1797844930,
+  "user": "jane",
+  "v": 1,
+  "worktree": true
+}
+```
+
+`path` and `CLAUDE_CODE_SESSION_ID` are what you need to resume the session.
+
 ## Encryption
 
 You choose how stamps are encrypted and how their format is hidden, with two options of `keygen`. The sizes are characters per stamp, for a commit of a Claude Code session in a worktree; long paths and branch names add to them.
