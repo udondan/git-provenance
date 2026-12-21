@@ -118,8 +118,8 @@ cd /Users/jane/code/shop/.claude/worktrees/fix-login && claude --resume 3f0c9a52
 ```
 
 - **Local session**: it can be resumed only on the machine where it ran. On another one, `resume` names the machine and prints the command to run there. If the worktree is gone, the session continues in the main checkout. `resume` never switches branches; it tells you when another one is checked out.
-- **Claude Code in the cloud**: `resume` prints the link to the session and moves it to your terminal with `claude --teleport`. Run it in a clone of the repository without uncommitted changes, logged in to the claude.ai account of the session. Stamps written by version 0.3.1 or older don't have the ID of the cloud session.
-- **Codex in the cloud**: `resume` runs `codex resume --cloud`. A stamp does not say whether Codex ran in the cloud, so it goes by the host label `codex-cloud` from [the setup](#codex-in-the-cloud): keep that label.
+- **Claude Code in the cloud**: `resume` prints the link to the session and moves it to your terminal with `claude --teleport`, which also checks out the branch of the session. Run it in a clone of the repository without uncommitted changes, logged in to the claude.ai account of the session. Stamps written by version 0.3.1 or older don't have the ID of the cloud session.
+- **Codex in the cloud**: `resume` runs `codex resume --cloud`. This opens the chat in your terminal, but its commands still run in the cloud and your checkout stays as it is. A stamp does not say whether Codex ran in the cloud, so it goes by the host label `codex-cloud` from [the setup](#codex-in-the-cloud): keep that label.
 
 ## Encryption
 
@@ -379,7 +379,7 @@ The token is required here: the git proxy of the cloud accepts only branches and
 
 New chats of a [Codex cloud environment](https://learn.chatgpt.com/codex/environments/cloud-environments) start from the file system that the environment had when it was published. So git-provenance is installed once, in the setup chat of the environment, and published with it.
 
-1. In the settings of the environment, add these lines to the environment variables, with `key` and `obf_key` from the `config.json` of the machine that reads the stamps:
+1. Create an environment for your repository in the [Codex cloud settings](https://chatgpt.com/settings/codex-cloud), or open an existing one. Add these lines to its environment variables, with `key` and `obf_key` from the `config.json` of the machine that reads the stamps:
 
    ```sh
    GIT_PROVENANCE_KEY=x25519:...
@@ -394,7 +394,7 @@ New chats of a [Codex cloud environment](https://learn.chatgpt.com/codex/environ
    bash /tmp/git-provenance/scripts/cloud-setup.sh
    ```
 
-3. Save and publish the environment, start a new chat in it and let it push a commit to a pull request. Then check the stamp with `git-provenance show <PR URL>`. `CODEX_THREAD_ID` is the ID in the URL of the chat.
+3. Save and publish the environment. Start a new chat in Codex on [chatgpt.com](https://chatgpt.com), select the environment under **Cloud** where you choose what the chat works in, and let it push a commit to a pull request. Then check the stamp with `git-provenance show <PR URL>`. `CODEX_THREAD_ID` is the ID in the URL of the chat.
 
 - Don't rely on the install script field alone: in a test, publishing the environment did not run it, and new chats had no hooks.
 - No GitHub token is needed, because git can push the notes here. Don't set `GIT_PROVENANCE_GITHUB_TOKEN`: the API requests ignore the proxy that the cloud requires, so they fail.
