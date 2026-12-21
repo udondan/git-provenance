@@ -52,7 +52,7 @@ _git_provenance() {
 		--obfuscation) __git_provenance_reply < <(printf '%s\n' light full none) ;;
 		*)
 			[[ $cur != -* ]] ||
-				__git_provenance_reply < <(printf '%s\n' --encryption --obfuscation --rotate)
+				__git_provenance_reply < <(printf '%s\n' --encryption --obfuscation --profile --rotate)
 			;;
 		esac
 		;;

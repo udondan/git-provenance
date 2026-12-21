@@ -1,122 +1,17 @@
-//! The subcommands.
+//! The subcommands that write and read stamps.
 
 use std::io::{Read, Write};
-use std::path::Path;
 
-use crate::config::{Config, Obfuscation};
-use crate::seal::{Key, Method};
-use crate::{Ctx, Result, content, ensure, github, pack, payload, seal};
-
-const KEYGEN_USAGE: &str = "usage: keygen [host-label] [--encryption pq|x25519|symmetric|none] [--obfuscation full|light|none] [--rotate]";
-
-/// Writes a file that only the user can read. It replaces an existing one
-/// only once everything is written, so a failure leaves that intact.
-fn write_private(path: &Path, text: &str) -> Result<()> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    // Keeps a symlink, for example into a repository with dotfiles.
-    let path = std::fs::canonicalize(path).unwrap_or(path.to_path_buf());
-    let new = path.with_extension("new");
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&new)?;
-    // A file left behind may have other permissions.
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
-    Ok(std::fs::rename(&new, &path)?)
-}
-
-/// `keygen [host-label] [--encryption …] [--obfuscation …] [--rotate]`:
-/// creates the key and `config.json`. With `--rotate` it replaces the key of
-/// an existing config; what is not given stays, and `identity.txt` keeps the
-/// old key, so that existing stamps stay readable.
-pub fn keygen(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
-    let (mut label, mut method, mut obfuscation, mut rotate) = (None, None, None, false);
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--encryption" => method = Some(Method::parse(args.next().ok_or(KEYGEN_USAGE)?)?),
-            "--obfuscation" => {
-                obfuscation = Some(Obfuscation::parse(args.next().ok_or(KEYGEN_USAGE)?)?);
-            }
-            "--rotate" => rotate = true,
-            other if label.is_none() && !other.starts_with('-') => label = Some(other.to_string()),
-            _ => return Err(KEYGEN_USAGE.into()),
-        }
-    }
-
-    let identity_path = ctx.home.join("identity.txt");
-    let config_path = ctx.home.join("config.json");
-    let mut old_key = None;
-    let mut config = if rotate {
-        let config = Config::read(ctx)?;
-        old_key = Some(config.key()?);
-        config
-    } else {
-        ensure(
-            !identity_path.exists() && !config_path.exists(),
-            &format!(
-                "{} is set up already, refusing to overwrite it; --rotate replaces the key",
-                ctx.home.display()
-            ),
-        )?;
-        Config::new(String::new(), None)
-    };
-    let method = method
-        .or(old_key.as_ref().map(|key| key.method))
-        .unwrap_or(Method::Symmetric);
-    let (write_key, read_key) = Key::generate(method);
-    config.key = write_key.to_text();
-    config.obfuscation = obfuscation.unwrap_or(config.obfuscation);
-    config.host_label = label.or(config.host_label);
-    if config.obfuscation != Obfuscation::None && config.obf_key.is_none() {
-        config.obf_key = Some(pack::to_hex(&rand::random::<[u8; 32]>()));
-    }
-
-    std::fs::create_dir_all(&ctx.home)?;
-    let mut identity = if identity_path.exists() {
-        std::fs::read_to_string(&identity_path)?
-    } else {
-        "# git-provenance keys that read stamps - keep them private".into()
-    };
-    // The old key may only be in the config, on a machine that got a copy.
-    let old_key = old_key.filter(|key| key.method.shared());
-    for key in old_key.iter().chain([&read_key]) {
-        let key = key.to_text();
-        if !identity.lines().any(|line| line.trim() == key) {
-            identity = format!("{}\n{key}\n", identity.trim_end());
-        }
-    }
-    // First the key, so that no stamp is written that it can't read.
-    write_private(&identity_path, &identity)?;
-    let text = serde_json::to_string_pretty(&config)? + "\n";
-    write_private(&config_path, &text)?;
-    writeln!(out, "wrote {}", identity_path.display())?;
-    writeln!(out, "wrote {}", config_path.display())?;
-    let note = match method {
-        Method::None => {
-            "WARNING: stamps are not encrypted. Everyone who can read the repository can read them: paths, user name, session ids."
-        }
-        Method::Symmetric => {
-            "Keep config.json secret on every machine: its key also reads the stamps."
-        }
-        Method::X25519 | Method::Pq => {
-            "Keep identity.txt on this machine only. The other machines need just config.json, which can't read stamps."
-        }
-    };
-    writeln!(out, "{note}")?;
-    Ok(())
-}
+use crate::config::Config;
+use crate::seal::{Keyring, Method};
+use crate::{Ctx, Result, content, ensure, github, payload, seal};
 
 /// `stamp [rev] [--print] [--force]`: attaches a stamp to a commit, `HEAD` by
 /// default. A commit that has one already keeps it, unless `--force`: amend
 /// and rebase copy the stamp of the original commit. Either way the stamp is
 /// also filed under the patch id of the commit.
 pub fn stamp(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
-    let config = Config::load(ctx)?;
+    let config = Config::load(ctx)?.for_repository(ctx)?;
     let flag = |name: &str| args.iter().any(|a| a == name);
     let rev = args
         .iter()
@@ -242,17 +137,20 @@ fn push_with_git(ctx: &Ctx, remote: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Writes every stamp of a note: one per line, several after a merge.
-fn print_note(
-    config: &Config,
-    keys: &[Key],
-    commit: &str,
-    note: &str,
-    out: &mut dyn Write,
-) -> Result<()> {
+/// Writes every stamp of a note: one per line, several after a merge. An
+/// unencrypted one is marked: everyone who can push can forge it.
+fn print_note(keys: &Keyring, commit: &str, note: &str, out: &mut dyn Write) -> Result<()> {
     for line in note.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        match seal::open(config, keys, line) {
-            Ok(value) => writeln!(out, "{commit}\n{}\n", serde_json::to_string_pretty(&value)?)?,
+        match keys.open(line) {
+            Ok((method, value)) => {
+                let mark = if method == Method::None {
+                    " (not encrypted)"
+                } else {
+                    ""
+                };
+                let text = serde_json::to_string_pretty(&value)?;
+                writeln!(out, "{commit}{mark}\n{text}\n")?;
+            }
             Err(e) => writeln!(out, "{commit}: cannot decode the stamp: {e}\n")?,
         }
     }
@@ -263,7 +161,7 @@ fn print_note(
 /// by default, or of every commit of a pull request.
 pub fn show(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
     let config = Config::load(ctx)?;
-    let keys = seal::load_keys(ctx, &config)?;
+    let keys = Keyring::load(ctx, &config)?;
     let name = config.notes_ref();
     let target = args.first().map_or("HEAD", String::as_str);
 
@@ -275,7 +173,7 @@ pub fn show(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
         )?;
         for (commit, note) in notes {
             match note {
-                Some(note) => print_note(&config, &keys, &commit, &note, out)?,
+                Some(note) => print_note(&keys, &commit, &note, out)?,
                 None => writeln!(out, "{commit}: no stamp\n")?,
             }
         }
@@ -319,16 +217,15 @@ pub fn show(ctx: &Ctx, args: &[String], out: &mut dyn Write) -> Result<()> {
             })
     });
     let (note, label) = note.ok_or_else(|| format!("{commit}: no stamp"))?;
-    print_note(&config, &keys, &format!("{commit}{label}"), &note, out)
+    print_note(&keys, &format!("{commit}{label}"), &note, out)
 }
 
 /// `decode [stamp]`: decrypts a raw stamp from the argument or stdin.
 pub fn decode(ctx: &Ctx, args: &[String], stdin: &mut dyn Read, out: &mut dyn Write) -> Result<()> {
-    let config = Config::load(ctx)?;
-    let keys = seal::load_keys(ctx, &config)?;
+    let keys = Keyring::load(ctx, &Config::load(ctx)?)?;
     let mut stamp = args.first().cloned().unwrap_or_default();
     if stamp.is_empty() {
         stdin.read_to_string(&mut stamp)?;
     }
-    print_note(&config, &keys, "stamp", &stamp, out)
+    print_note(&keys, "stamp", &stamp, out)
 }

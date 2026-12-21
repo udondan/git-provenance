@@ -1,5 +1,7 @@
 //! `config.json`, or the same values from environment variables.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::obf::Layer;
@@ -17,8 +19,6 @@ pub enum Obfuscation {
 }
 
 impl Obfuscation {
-    pub const ALL: [Obfuscation; 3] = [Obfuscation::Full, Obfuscation::Light, Obfuscation::None];
-
     pub fn parse(name: &str) -> Result<Self> {
         match name.trim() {
             "full" => Ok(Obfuscation::Full),
@@ -27,6 +27,17 @@ impl Obfuscation {
             _ => Err("the obfuscation must be full, light or none".into()),
         }
     }
+}
+
+/// Another key, for the repositories that choose it. What is not set is taken
+/// from the config itself, which is the default profile.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Profile {
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obfuscation: Option<Obfuscation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obf_key: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -47,6 +58,8 @@ pub struct Config {
     /// are written through the API instead of a git push.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github_token: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub profiles: BTreeMap<String, Profile>,
 }
 
 impl Config {
@@ -58,6 +71,7 @@ impl Config {
             host_label: None,
             notes_ref: None,
             github_token: None,
+            profiles: BTreeMap::new(),
         }
     }
 
@@ -103,6 +117,39 @@ impl Config {
         Ok(config)
     }
 
+    /// The config with the key of the profile that this repository uses, to
+    /// write stamps: `GIT_PROVENANCE_PROFILE`, else `provenance.profile` of
+    /// the git config, else the default one. A key from the environment is the
+    /// only one there. An unknown profile is an error, because the default one
+    /// may protect the stamps less.
+    pub fn for_repository(mut self, ctx: &Ctx) -> Result<Self> {
+        if ctx.var("GIT_PROVENANCE_KEY").is_some() {
+            return Ok(self);
+        }
+        let name = ctx
+            .var("GIT_PROVENANCE_PROFILE")
+            .map(String::from)
+            .or_else(|| ctx.git(&["config", "--get", "provenance.profile"]))
+            .unwrap_or_default();
+        if name.is_empty() {
+            return Ok(self);
+        }
+        let profile = self.profile(&name)?.clone();
+        self.key = profile.key;
+        self.obf_key = profile.obf_key.or(self.obf_key);
+        if ctx.var("GIT_PROVENANCE_OBFUSCATION").is_none() {
+            self.obfuscation = profile.obfuscation.unwrap_or(self.obfuscation);
+        }
+        Ok(self)
+    }
+
+    pub fn profile(&self, name: &str) -> Result<&Profile> {
+        Ok(self
+            .profiles
+            .get(name)
+            .ok_or_else(|| format!("unknown profile {name}: it is not in config.json"))?)
+    }
+
     pub fn key(&self) -> Result<Key> {
         Key::parse(&self.key)
     }
@@ -120,37 +167,34 @@ impl Config {
             .filter(|token| !token.is_empty())
     }
 
-    /// The layer of `obfuscation`, with the key of this config.
-    pub fn layer(&self, obfuscation: Obfuscation) -> Result<Layer> {
-        Ok(match obfuscation {
-            Obfuscation::Full => Layer::Full(self.obf_key()?),
-            Obfuscation::Light => Layer::Light(self.obf_key()?),
+    /// The layer that new stamps get.
+    pub fn layer(&self) -> Result<Layer> {
+        let key = || parse_obf_key(self.obf_key.as_deref().unwrap_or_default());
+        Ok(match self.obfuscation {
+            Obfuscation::Full => Layer::Full(key()?),
+            Obfuscation::Light => Layer::Light(key()?),
             Obfuscation::None => Layer::None,
         })
     }
 
-    /// The layers a stamp may have, the configured one first. Without an
-    /// `obf_key` that is only `none`.
-    pub fn layers(&self) -> Result<Vec<Layer>> {
-        let mut layers = vec![self.layer(self.obfuscation)?];
-        for other in Obfuscation::ALL {
-            if other != self.obfuscation && (other == Obfuscation::None || self.obf_key.is_some()) {
-                layers.push(self.layer(other)?);
-            }
-        }
-        Ok(layers)
+    /// Every `obf_key`, of the config itself and of the profiles.
+    pub fn obf_keys(&self) -> impl Iterator<Item = &str> {
+        let of_profiles = self.profiles.values().map(|p| &p.obf_key);
+        std::iter::once(&self.obf_key)
+            .chain(of_profiles)
+            .filter_map(Option::as_deref)
     }
+}
 
-    fn obf_key(&self) -> Result<[u8; 32]> {
-        let hex = self.obf_key.as_deref().unwrap_or_default().trim();
-        ensure(
-            hex.len() == 64 && hex.is_ascii(),
-            "obf_key must be 64 hex characters",
-        )?;
-        let mut key = [0u8; 32];
-        for (i, byte) in key.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)?;
-        }
-        Ok(key)
+pub fn parse_obf_key(hex: &str) -> Result<[u8; 32]> {
+    let hex = hex.trim();
+    ensure(
+        hex.len() == 64 && hex.is_ascii(),
+        "obf_key must be 64 hex characters",
+    )?;
+    let mut key = [0u8; 32];
+    for (i, byte) in key.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)?;
     }
+    Ok(key)
 }

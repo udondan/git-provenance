@@ -11,6 +11,7 @@ mod completion;
 mod config;
 mod content;
 mod github;
+mod keygen;
 mod obf;
 mod pack;
 mod payload;
@@ -119,7 +120,8 @@ pub const USAGE: &str = "git-provenance <command>
   keygen [host-label]               create key and config (once, on the reading machine)
     --encryption <method>           symmetric (default), pq, x25519 or none
     --obfuscation <level>           light (default), full or none
-    --rotate                        replace the key of an existing config
+    --profile <name>                add another key, for repositories with this provenance.profile
+    --rotate                        replace the key of an existing config or profile
   stamp [rev] [--print] [--force]   attach an encrypted stamp as git note (post-commit hook)
   pre-push <remote>                 merge and push the notes ref (pre-push hook)
   show [rev|PR URL|owner/repo#N]    decrypt the stamps of a commit or pull request
@@ -140,7 +142,7 @@ pub fn run(
 ) -> i32 {
     let rest = args.get(1..).unwrap_or_default();
     let result = match args.first().map(String::as_str) {
-        Some("keygen") => commands::keygen(ctx, rest, out),
+        Some("keygen") => keygen::keygen(ctx, rest, out),
         Some("stamp") => commands::stamp(ctx, rest, out),
         Some("pre-push") => commands::pre_push(ctx, rest, stdin),
         Some("show") => commands::show(ctx, rest, out),

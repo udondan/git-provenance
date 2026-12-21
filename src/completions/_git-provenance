@@ -62,7 +62,8 @@ _git-provenance() {
           _arguments \
             '--encryption[how stamps are encrypted]:encryption:(symmetric pq x25519 none)' \
             '--obfuscation[how the format of stamps is hidden]:obfuscation:(light full none)' \
-            '--rotate[replace the key of an existing config]' \
+            '--profile[add another key, for repositories that choose it]:profile: ' \
+            '--rotate[replace the key of an existing config or profile]' \
             '1:host label: ' && ret=0
           ;;
         stamp)
