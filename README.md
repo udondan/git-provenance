@@ -41,6 +41,7 @@ Recorded environment variables, if set:
 - `GIT_PROVENANCE_TRIGGER`: set this in automations, e.g. `automation:hourly-deps`
 - `GIT_PROVENANCE_INITIATOR`: set this when one session fans out work to other repositories, e.g. `owner/repo#123`. The stamps of the follow-up PRs then point back to the PR that started it.
 - `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_SESSION_ATTENDED` (`0` when nobody watches the session, as in automations), `CLAUDE_CODE_CHILD_SESSION`: set by Claude Code. With the session ID and `path` you can resume the session: `cd <path> && claude --resume <id>`.
+- `CODEX_THREAD_ID`, `CODEX_SANDBOX` (set when the commit was made inside the sandbox): set by Codex. Resume the session with `cd <path> && codex resume <CODEX_THREAD_ID>`.
 - `TERM_PROGRAM`, and whether the commit was made over SSH.
 
 No other environment variables and no process arguments are recorded, so secrets don't end up in stamps.
@@ -262,6 +263,15 @@ A rebase that `notes.rewriteRef` does not see, such as *Update branch* on GitHub
 
 Note that a global `core.hooksPath` hides the hooks in `.git/hooks` of each repository; call them from your global hooks if you need them. Repositories that set their own `core.hooksPath` (husky, lefthook) don't run the global hooks at all.
 
+### Codex
+
+Commits of the [Codex](https://learn.chatgpt.com/codex) CLI run the hooks from step 3 as well, without extra setup.
+
+- The sandbox `workspace-write` protects `.git`, so Codex can't commit in it unless you approve the command or make `.git` writable. That is independent of git-provenance.
+- Pushing needs network access, for the notes as well as for the branch.
+- On macOS the sandbox blocks `ps`, so `procs` is empty for commits made inside it. `CODEX_THREAD_ID` still identifies the session.
+- When Claude Code starts Codex, the stamp has the sessions of both.
+
 ### Claude Code in the cloud
 
 Cloud sessions of [Claude Code](https://claude.ai/code) start on a fresh machine, so the binary, the hooks and the configuration come from the [cloud environment](https://code.claude.com/docs/en/cloud-environments). On your own machine Claude Code needs no extra setup: its commits run the hooks from step 3.
@@ -289,6 +299,33 @@ The token is required here: the git proxy of the cloud accepts only branches and
 - The default network access is enough. A custom one has to allow `github.com`, `release-assets.githubusercontent.com` and `api.github.com`.
 - The result of the setup script is cached, so a new release arrives only when the cache expires after about two days. To get it at once, change the script, for example a comment, and start a new session.
 - If the download fails, the script fails too, and the session may not start.
+
+### Codex in the cloud
+
+New chats of a [Codex cloud environment](https://learn.chatgpt.com/codex/environments/cloud-environments) start from the file system that the environment had when it was published. So git-provenance is installed once, in the setup chat of the environment, and published with it.
+
+1. In the settings of the environment, add these lines to the environment variables, with `key` and `obf_key` from the `config.json` of the machine that reads the stamps:
+
+   ```sh
+   GIT_PROVENANCE_KEY=x25519:...
+   GIT_PROVENANCE_OBF_KEY=<64 hex chars>
+   GIT_PROVENANCE_HOST_LABEL=codex-cloud
+   ```
+
+2. In the setup chat, ask Codex to run the setup script. It is the same one as for Claude Code and installs the newest release and global hooks:
+
+   ```sh
+   git clone --depth 1 https://github.com/udondan/git-provenance /tmp/git-provenance
+   bash /tmp/git-provenance/scripts/claude-code-cloud-setup.sh
+   ```
+
+3. Save and publish the environment, start a new chat in it and let it push a commit to a pull request. Then check the stamp with `git-provenance show <PR URL>`. `CODEX_THREAD_ID` is the ID in the URL of the chat.
+
+- Don't rely on the install script field alone: in a test, publishing the environment did not run it, and new chats had no hooks.
+- No GitHub token is needed, because git can push the notes here. Don't set `GIT_PROVENANCE_GITHUB_TOKEN`: the API requests ignore the proxy that the cloud requires, so they fail.
+- The default network access is enough.
+- Every chat can read the variables. With the encryption `symmetric` that is enough to read all your stamps; with `x25519` or `pq`, `key` is only the public key.
+- To update git-provenance, run the script again in the setup chat and publish the environment again. Chats that already exist keep the old version.
 
 ## Usage
 
