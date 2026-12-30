@@ -16,7 +16,7 @@ base64 = "=0.23.1"
 chacha20 = "=0.10.2"
 chacha20poly1305 = "=0.11.0"
 # zlib-rs, because miniz_oxide has no preset dictionaries.
-flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-rs", "runtime_detection"] }
+flate2 = { version = "=1.2.0", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 hkdf = "=0.13.0"
 hpke = { version = "=0.15.3", default-features = false, features = ["alloc", "chacha", "getrandom", "mlkem", "x25519"] }
 rand = "=0.10.5"
