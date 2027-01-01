@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1](https://github.com/udondan/git-provenance/compare/v1.0.0...v1.0.1) (2027-01-01)
+
+
+### Dependencies
+
+* **deps:** update rust crate flate2 to v1.2.0 ([#68](https://github.com/udondan/git-provenance/issues/68)) ([ffcf94c](https://github.com/udondan/git-provenance/commit/ffcf94c62cec716d68db682fdd4738b127370d44))
+
 ## [1.0.0](https://github.com/udondan/git-provenance/compare/v0.3.3...v1.0.0) (2026-12-21)
 
 
